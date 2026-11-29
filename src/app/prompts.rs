@@ -172,6 +172,11 @@ impl App {
     /// refused rather than exported from a stale file. Silently exporting
     /// yesterday's version is the one outcome nobody could detect.
     pub(super) fn open_export(&mut self, arg: &str) {
+        // Every format reads the text as Markdown, so a `.tex` file would
+        // come out mangled (`local/tex-spec.md`, "Export").
+        if self.refuse_in_tex("export") {
+            return;
+        }
         let mut format_tok = None;
         let mut justify = false;
         for tok in arg.split_whitespace() {
@@ -318,11 +323,16 @@ impl App {
             .collect();
         ops::rename(&from, &to)?;
         for (i, rest) in carried {
-            self.docs[i].buffer.path = Some(if rest.as_os_str().is_empty() {
-                to.clone()
-            } else {
-                to.join(rest)
-            });
+            let path = if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) };
+            // A rename into or out of `.tex` changes what the file is, as
+            // `:saveas` does. (Between `.md` and `.txt` a rename has always
+            // kept the buffer's styling; that stays as it was.)
+            let buffer = &mut self.docs[i].buffer;
+            let now = crate::fs::open::syntax_for(&path, &self.config.markdown.plain_text_extensions);
+            if (now == crate::text::buffer::Syntax::Tex) != (buffer.syntax == crate::text::buffer::Syntax::Tex) {
+                buffer.syntax = now;
+            }
+            buffer.path = Some(path);
         }
         Ok(Some(to))
     }

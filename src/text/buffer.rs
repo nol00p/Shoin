@@ -28,6 +28,10 @@ pub enum Syntax {
     Markdown,
     /// Reduced ruleset — no wiki links, no tags: `.txt`
     PlainProse,
+    /// LaTeX source: `.tex`. No Markdown at all — no block structure, no
+    /// concealment, no writer verbs — and its own highlighter
+    /// ([`crate::render::tex`]). See `local/tex-spec.md`.
+    Tex,
     /// No styling at all.
     None,
 }

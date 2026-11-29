@@ -9,7 +9,7 @@
 //! typical paragraph edit terminates after one line.
 
 use super::code::{self, Cont, Lang};
-use crate::text::buffer::Buffer;
+use crate::text::buffer::{Buffer, Syntax};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,6 +240,11 @@ pub struct BlockCache {
     /// tabbed line is, so which item the line is in: changing it means a
     /// rebuild too.
     pub tab_width: usize,
+    /// Whether the buffer was TeX when the cache was built. A TeX buffer has
+    /// no Markdown structure: every line is [`BlockKind::Blank`] or
+    /// [`BlockKind::Paragraph`] ([`classify_in`]). `:saveas` across `.tex`
+    /// means a rebuild.
+    pub tex: bool,
     /// Whether a display math block is still open leaving the last line: the
     /// carry after it, which no entry of `carry` holds. Kept so that telling
     /// a block closed on the last line from one left open there needs no
@@ -280,6 +285,11 @@ impl BlockCache {
         self.math == math && self.tab_width == tab_width
     }
 
+    /// [`BlockCache::built_for`], and for `buffer`'s file type.
+    pub fn built_for_buffer(&self, buffer: &Buffer, math: bool, tab_width: usize) -> bool {
+        self.built_for(math, tab_width) && self.tex == (buffer.syntax == Syntax::Tex)
+    }
+
     /// `build` for a buffer that starts in the middle of a document, entered
     /// with the state `entering`.
     pub fn build_from(buffer: &Buffer, math: bool, tab_width: usize, entering: Carry) -> Self {
@@ -287,10 +297,11 @@ impl BlockCache {
         let mut kinds = Vec::with_capacity(n);
         let mut carry = Vec::with_capacity(n);
         let mut cur = entering;
+        let tex = buffer.syntax == Syntax::Tex;
         for i in 0..n {
             carry.push(cur.clone());
             let line = buffer.line_text(i);
-            let (kind, next) = classify(&line, &cur, i == 0, math, tab_width);
+            let (kind, next) = classify_in(tex, &line, &cur, i == 0, math, tab_width);
             kinds.push(kind);
             promote_table_header(&mut kinds, buffer, i, &cur);
             cur = next;
@@ -301,6 +312,7 @@ impl BlockCache {
             revision: buffer.revision,
             math,
             tab_width,
+            tex,
             math_open_at_end: matches!(cur.open, Open::InMath),
             closed_math: Default::default(),
             closed_mermaid: Default::default(),
@@ -318,8 +330,9 @@ impl BlockCache {
     /// The state entering `line` of `buffer`, classified from the top.
     pub fn carry_before(buffer: &Buffer, line: usize, math: bool, tab_width: usize) -> Carry {
         let mut cur = Carry::default();
+        let tex = buffer.syntax == Syntax::Tex;
         for i in 0..line.min(buffer.line_count()) {
-            cur = classify(&buffer.line_text(i), &cur, i == 0, math, tab_width).1;
+            cur = classify_in(tex, &buffer.line_text(i), &cur, i == 0, math, tab_width).1;
         }
         cur
     }
@@ -353,8 +366,9 @@ impl BlockCache {
         self.closed_mermaid.take();
         self.generation = next_generation();
 
-        // No valid entering state to resume from — rebuild wholesale.
-        if start >= self.carry.len() {
+        // No valid entering state to resume from — rebuild wholesale. So
+        // too when the buffer changed kind under the cache.
+        if start >= self.carry.len() || self.tex != (buffer.syntax == Syntax::Tex) {
             *self = Self::build(buffer, self.math, self.tab_width);
             return n.saturating_sub(1);
         }
@@ -404,7 +418,7 @@ impl BlockCache {
             };
             self.carry[i] = cur.clone();
             let line = buffer.line_text(i);
-            let (kind, next) = classify(&line, &cur, i == 0, self.math, self.tab_width);
+            let (kind, next) = classify_in(self.tex, &line, &cur, i == 0, self.math, self.tab_width);
             self.kinds[i] = kind;
             promote_table_header(&mut self.kinds, buffer, i, &cur);
             last = i;
@@ -492,6 +506,28 @@ pub fn classify(line: &str, carry: &Carry, is_file_head: bool, math: bool, tab_w
     let (kind, open) = classify_block(line, &carry.open, carry.items.base(kept), is_file_head, math, tab_width);
     let items = carry.items.next(line, indent, kept, &kind, tab_width);
     (kind, Carry { open, items })
+}
+
+/// [`classify`] for a buffer of either kind: a TeX buffer's (`tex`) lines
+/// carry no Markdown structure, so each is blank or a paragraph and nothing
+/// crosses a line. That one rule is what turns off, in `.tex`, everything
+/// that reads the classification: list continuation and list verbs,
+/// headings and their folds, fences, tables, quotes, front matter, `$$`
+/// blocks and Mermaid previews. TeX's own math regions come later
+/// (`local/tex-spec.md`, phase 2).
+pub fn classify_in(
+    tex: bool,
+    line: &str,
+    carry: &Carry,
+    is_file_head: bool,
+    math: bool,
+    tab_width: usize,
+) -> (BlockKind, Carry) {
+    if !tex {
+        return classify(line, carry, is_file_head, math, tab_width);
+    }
+    let kind = if line.trim().is_empty() { BlockKind::Blank } else { BlockKind::Paragraph };
+    (kind, Carry::default())
 }
 
 /// `classify` for one line, given the block it is inside and the column

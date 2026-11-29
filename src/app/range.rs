@@ -376,6 +376,17 @@ impl App {
         true
     }
 
+    /// A `.tex` buffer refuses a Markdown verb (`what`, as the message names
+    /// it) the way read-only mode refuses an edit: with a message, the text
+    /// untouched. True when it refused.
+    pub(super) fn refuse_in_tex(&mut self, what: &str) -> bool {
+        if self.buffer.syntax != crate::text::buffer::Syntax::Tex {
+            return false;
+        }
+        self.notify(format!("{what}: not available in .tex files"), FlashKind::Info);
+        true
+    }
+
     /// The lines a range names, a closed fold at either end taken whole as
     /// vim takes it. With a `count`, that many lines from the widened
     /// range's last line, not widened again: Neovim's `:2d 2` with lines

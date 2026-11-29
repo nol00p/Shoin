@@ -1174,7 +1174,7 @@ impl App {
         let current = self.current();
         let mut moved = false;
         for (i, doc) in self.docs.iter_mut().enumerate() {
-            if !doc.blocks.built_for(math, tab_width) {
+            if !doc.blocks.built_for_buffer(&doc.buffer, math, tab_width) {
                 doc.blocks = BlockCache::build(&doc.buffer, math, tab_width);
                 doc.buffer.clear_dirty();
             } else if doc.blocks.revision == doc.buffer.revision {
@@ -1620,6 +1620,11 @@ impl App {
             self.set_view(false);
         }
         self.edit_offered = false;
+        if let Some(what) = cmd.action.markdown_only() {
+            if self.refuse_in_tex(what) {
+                return;
+            }
+        }
         // The register the `"x` prefix named; `store_register`/`take_register`
         // consume it, and anything that does not use it must not keep it.
         self.pending_register = cmd.register;
@@ -2276,6 +2281,9 @@ mod fuzz;
 
 #[cfg(test)]
 mod mermaid_tests;
+
+#[cfg(test)]
+mod tex_tests;
 
 #[cfg(test)]
 mod perf;

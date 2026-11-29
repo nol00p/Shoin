@@ -41,7 +41,11 @@ pub fn style_line_with(
         attrs: Attrs::default(),
     };
 
-    // `.txt` and unstyled buffers get no Markdown styling at all.
+    // A `.tex` line has its own highlighter; `.txt` and unstyled buffers
+    // get no Markdown styling at all.
+    if syntax == Syntax::Tex {
+        return crate::render::tex::style_line(line, theme);
+    }
     if syntax != Syntax::Markdown {
         return whole(len, base);
     }

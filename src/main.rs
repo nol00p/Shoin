@@ -205,6 +205,9 @@ fn main() -> Result<()> {
                     let here = std::env::current_dir()?.join("stdin.md");
                     transclude::compile::compile_text(&text, &here, &config.transclude)?
                 }
+                // TeX is printed as it is: the plain renderer reads
+                // Markdown, and would strip what it took for markup.
+                None if is_tex(src) => return print_out(&std::fs::read_to_string(src)?),
                 None => transclude::compile::compile(src, &config.transclude)?,
             };
             export::plain::render(&flat, config.layout.measure, false, &config.markdown.for_export())
@@ -220,6 +223,10 @@ fn main() -> Result<()> {
     if let Some(src) = &cli.export {
         for warning in config::validate(&config) {
             eprintln!("config: {warning}");
+        }
+        // Every format reads Markdown (`local/tex-spec.md`, "Export").
+        if is_tex(src) {
+            anyhow::bail!("{}: export is not available for .tex files", src.display());
         }
         let format = export_format(&cli.format, cli.justify)?;
         let page = export::html::Page {
@@ -444,6 +451,12 @@ fn read_stdin() -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     std::io::stdin().read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// Whether `path` names a TeX file, which `--export` and plain `-p` leave
+/// alone.
+fn is_tex(path: &std::path::Path) -> bool {
+    fs::open::syntax_for(path, &[]) == text::buffer::Syntax::Tex
 }
 
 /// Write to stdout for a pipeline. A reader that stops early (`| head`) closes
