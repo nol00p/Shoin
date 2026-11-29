@@ -72,5 +72,12 @@ Math is highlighted as source and not drawn yet: `$\alpha$` shows as
 - After `\begin{verbatim}` the rest of its line is verbatim too, as in
   Neovim. After `\begin{lstlisting}` and `\begin{minted}` the rest of the line
   holds their options and language, and the body starts on the next line.
+  The options are coloured as TeX, but a `$$` or `\[` in them opens nothing.
+- A `comment` block ends only at a line that holds `\end{comment}` alone, as
+  the comment package requires. The other verbatim environments end at their
+  `\end` anywhere on a line.
+- `\end {equation}`, with blanks before the brace, closes like
+  `\end{equation}`. `\verb` takes any delimiter but a blank or a letter,
+  `\verb§…§` too.
 - A title is bold up to its closing brace on the same line.
 - The tree shows `.tex` files with the same icon as `.txt`.

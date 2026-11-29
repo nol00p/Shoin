@@ -85,6 +85,7 @@ const TEX_DOCS: &[&str] = &[
     "$$ open\nmore\n\n\\section*[s]{T} % c\n\\begin{lstlisting}[language=C]\nint x; // %\n\\end{lstlisting}\n\\begin{minted}{python}\nx = 1\n\\end{minted}\n\\begin{comment}\nhidden\n\\end{comment}\n$unclosed\n\\verb|open\n\\begin{equation}\nE\n\\end{equation}\n",
     "",
     "é \\section{ü} ç % ö\n日本語 $x$ 🙂\n\\begin{verbatim*}\n\t\\x\n\\end{verbatim*}",
+    "\\begin{lstlisting}[escapeinside={$$}{@@}]\nx $ y\n\\end{lstlisting}\n\\[\\hbox{\\verb|%|}\\]\n\\begin {equation}\nE\n\\end {equation}\n\\begin{comment}\nThe marker is \\end{comment}, not this.\n$$\n  \\end{comment}\n\\verb§a%b§ \\emph{n}\n\\section[Short {]} t]{Long}\n",
 ];
 
 /// Snippets a TeX session pastes: what opens and closes a region.
@@ -98,6 +99,10 @@ const TEX_PASTES: &[&str] = &[
     "\\end{align*}",
     "% ",
     "\\verb|",
+    "\\end {equation}",
+    "\\end{comment}\n",
+    "\\verb§",
+    "\\begin{lstlisting}[$$]\n",
     "\\section{",
     "{}",
     "$",

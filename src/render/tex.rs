@@ -195,16 +195,21 @@ impl Closer {
 }
 
 /// One pass over one line, in BYTE offsets (every character it looks for is
-/// ASCII, and a UTF-8 continuation byte never equals one). Tokens are turned
-/// into char offsets at the end ([`to_chars`]).
+/// ASCII, and a UTF-8 continuation byte never equals one; a `\verb`
+/// delimiter, which may not be ASCII, is matched as a whole `char`). Tokens
+/// are turned into char offsets at the end ([`to_chars`]).
+///
+/// Whether `out` is there changes what is recorded, never the path taken:
+/// [`next_cont`] and [`style_line`] cannot disagree on the state.
 struct Scanner<'a, 'o> {
+    s: &'a str,
     b: &'a [u8],
     out: Option<&'o mut Scanned>,
 }
 
 impl<'a, 'o> Scanner<'a, 'o> {
     fn new(line: &'a str, out: Option<&'o mut Scanned>) -> Self {
-        Scanner { b: line.as_bytes(), out }
+        Scanner { s: line, b: line.as_bytes(), out }
     }
 
     fn emit(&mut self, range: Range<usize>, class: Class) {
@@ -233,9 +238,14 @@ impl<'a, 'o> Scanner<'a, 'o> {
         i
     }
 
-    /// The brace argument right at `i` (`{name}`, no spaces, no nesting), as
-    /// the name's range and the offset past the `}`.
-    fn env_arg(&self, i: usize) -> Option<(Range<usize>, usize)> {
+    /// The brace argument of `\begin`/`\end` ending at `i`: `{name}`, no
+    /// nesting, after any spaces or tabs (TeX skips them after a control
+    /// word, so `\end {x}` is `\end{x}`). The name's range and the offset
+    /// past the `}`.
+    fn env_arg(&self, mut i: usize) -> Option<(Range<usize>, usize)> {
+        while matches!(self.b.get(i), Some(b' ' | b'\t')) {
+            i += 1;
+        }
         if self.b.get(i) != Some(&b'{') {
             return None;
         }
@@ -251,25 +261,52 @@ impl<'a, 'o> Scanner<'a, 'o> {
         let Some((name, past)) = self.env_arg(cmd_end) else {
             return (cmd_end, None);
         };
-        self.emit(cmd_end..cmd_end + 1, Class::Punct);
+        self.emit(name.start - 1..name.start, Class::Punct);
         self.emit(name.clone(), Class::EnvName);
         self.emit(past - 1..past, Class::Punct);
         (past, std::str::from_utf8(&self.b[name]).ok())
     }
 
-    /// Where `\end{NAME}` first starts at or after `from`, and the offset past it.
-    fn find_end(&self, from: usize, name: &str) -> Option<(usize, usize)> {
-        let rest = &self.b[from..];
-        let mut k = 0;
-        while let Some(p) = rest[k..].windows(5).position(|w| w == b"\\end{") {
+    /// Whether `\end{NAME}` (or `\end {NAME}`) starts at `at`: the offset
+    /// past it.
+    fn end_of(&self, at: usize, name: &str) -> Option<usize> {
+        if !self.b[at..].starts_with(b"\\end") || self.name_end(at + 1) != at + 4 {
+            return None;
+        }
+        let (arg, past) = self.env_arg(at + 4)?;
+        (&self.b[arg] == name.as_bytes()).then_some(past)
+    }
+
+    /// Where `\end{NAME}` first starts at or after `from`.
+    fn find_end(&self, from: usize, name: &str) -> Option<usize> {
+        let mut k = from;
+        while let Some(p) = self.b[k..].windows(4).position(|w| w == b"\\end") {
             let at = k + p;
-            let after = &rest[at + 5..];
-            if after.starts_with(name.as_bytes()) && after.get(name.len()) == Some(&b'}') {
-                return Some((from + at, from + at + 5 + name.len() + 1));
+            if self.end_of(at, name).is_some() {
+                return Some(at);
             }
             k = at + 1;
         }
         None
+    }
+
+    /// Where the closer of verbatim environment `k` starts on this line, the
+    /// scan of the body being at `from`. `verbatim`, `lstlisting` and
+    /// `minted` close at their `\end` anywhere on a line; the `comment`
+    /// package only ends its block on a line that holds the `\end{comment}`
+    /// alone (blanks around it allowed), never on the opener's line.
+    fn verbatim_close(&self, from: usize, k: u8) -> Option<usize> {
+        let name = VERBATIM_ENVS[usize::from(k)];
+        if name != "comment" {
+            return self.find_end(from, name);
+        }
+        let blank = |c: &u8| *c == b' ' || *c == b'\t';
+        if from != 0 {
+            return None;
+        }
+        let at = self.b.iter().position(|c| !blank(c))?;
+        let past = self.end_of(at, name)?;
+        self.b[past..].iter().all(blank).then_some(at)
     }
 
     /// The whole line, entered in `cont`: the state leaving it.
@@ -279,8 +316,8 @@ impl<'a, 'o> Scanner<'a, 'o> {
         let mut state = cont;
         // Entered inside a region: finish it first.
         if let TexCont::Verbatim(k) = state {
-            match self.find_end(0, VERBATIM_ENVS[usize::from(k)]) {
-                Some((at, _)) => {
+            match self.verbatim_close(0, k) {
+                Some(at) => {
                     self.emit(0..at, Class::Verbatim);
                     let cmd_end = at + 4;
                     i = self.begin_end(at, cmd_end).0;
@@ -306,22 +343,27 @@ impl<'a, 'o> Scanner<'a, 'o> {
         let mut depth = 0usize;
         let mut bold: Option<(usize, usize)> = None;
         // Just after a sectioning command, before its `{`: inside its `[…]`
-        // when the count is above zero.
-        let mut section: Option<usize> = None;
-        // A verbatim environment whose body starts on the next line.
+        // when the first count is above zero, and inside that many brace
+        // groups in it (which hide a `]`) by the second.
+        let mut section: Option<(usize, usize)> = None;
+        // A verbatim environment whose body starts on the next line. Once
+        // set, the rest of the line is its options: coloured as TeX, but
+        // nothing in them opens a region or replaces this as the carry.
         let mut verbatim_next: Option<u8> = None;
 
         while i < n {
             let c = self.b[i];
-            if let Some(brackets) = section {
-                match c {
-                    b' ' | b'\t' => {}
-                    b'[' => section = Some(brackets + 1),
-                    b']' if brackets > 0 => section = Some(brackets - 1),
-                    b'{' if brackets == 0 => {}
-                    _ if brackets > 0 => {}
-                    _ => section = None,
-                }
+            if let Some((brackets, braces)) = section {
+                section = match c {
+                    b' ' | b'\t' => section,
+                    b'[' if braces == 0 => Some((brackets + 1, 0)),
+                    b']' if brackets > 0 && braces == 0 => Some((brackets - 1, 0)),
+                    b'{' if brackets > 0 => Some((brackets, braces + 1)),
+                    b'}' if brackets > 0 && braces > 0 => Some((brackets, braces - 1)),
+                    b'{' => section,
+                    _ if brackets > 0 => section,
+                    _ => None,
+                };
             }
             match c {
                 b'%' => {
@@ -386,13 +428,13 @@ impl<'a, 'o> Scanner<'a, 'o> {
                             if let Some(k) = env.and_then(|e| VERBATIM_ENVS.iter().position(|v| *v == e)) {
                                 let k = k as u8;
                                 if body_starts_next_line(k) {
-                                    verbatim_next = Some(k);
+                                    verbatim_next.get_or_insert(k);
                                     continue;
                                 }
                                 // The rest of the line is the body, up to
                                 // its own `\end`.
-                                match self.find_end(i, VERBATIM_ENVS[usize::from(k)]) {
-                                    Some((end_at, _)) => {
+                                match self.verbatim_close(i, k) {
+                                    Some(end_at) => {
                                         self.emit(i..end_at, Class::Verbatim);
                                         i = self.begin_end(end_at, end_at + 4).0;
                                     }
@@ -401,7 +443,7 @@ impl<'a, 'o> Scanner<'a, 'o> {
                                         if let Some((from, _)) = bold.take() {
                                             self.emit_bold(from..n);
                                         }
-                                        return TexCont::Verbatim(k);
+                                        return TexCont::Verbatim(verbatim_next.unwrap_or(k));
                                     }
                                 }
                             }
@@ -417,7 +459,7 @@ impl<'a, 'o> Scanner<'a, 'o> {
                             }
                             self.emit(i..end, Class::Command);
                             if is_section && bold.is_none() {
-                                section = Some(0);
+                                section = Some((0, 0));
                             }
                             i = end;
                         }
@@ -441,7 +483,7 @@ impl<'a, 'o> Scanner<'a, 'o> {
                 }
                 b'{' => {
                     self.emit(i..i + 1, Class::Punct);
-                    if section == Some(0) {
+                    if matches!(section, Some((0, _))) {
                         section = None;
                         bold = Some((i + 1, depth));
                     }
@@ -469,10 +511,8 @@ impl<'a, 'o> Scanner<'a, 'o> {
         if let Some((from, _)) = bold {
             self.emit_bold(from..n);
         }
-        match verbatim_next {
-            Some(k) if state == TexCont::None => TexCont::Verbatim(k),
-            _ => state,
-        }
+        // Whatever the options opened ended with them: the body is next.
+        verbatim_next.map_or(state, TexCont::Verbatim)
     }
 
     /// `\verb` at `at` (the name ends at `name_end`): an optional `*`, then
@@ -480,25 +520,29 @@ impl<'a, 'o> Scanner<'a, 'o> {
     /// with no closing delimiter, to the end of the line. Returns where the
     /// scan goes on.
     fn verb(&mut self, at: usize, name_end: usize) -> usize {
-        let n = self.b.len();
+        let (end, verbatim) = self.verb_end(name_end);
+        self.emit(at..end, if verbatim { Class::Verbatim } else { Class::Command });
+        end
+    }
+
+    /// Where `\verb` whose name ends at `name_end` ends, and whether it has a
+    /// body. The delimiter is any character but a blank or a letter, Unicode
+    /// included (`\verb§a%b§`), after an optional `*` (the starred form).
+    /// Without a delimiter it is just the command, `*` included.
+    fn verb_end(&self, name_end: usize) -> (usize, bool) {
         let mut d = name_end;
         if self.b.get(d) == Some(&b'*') {
             d += 1;
         }
-        let Some(&delim) = self.b.get(d) else {
-            self.emit(at..d, Class::Command);
-            return d;
+        let Some(delim) = self.s[d..].chars().next() else {
+            return (d, false);
         };
-        if delim == b' ' || delim == b'\t' || !delim.is_ascii() {
-            self.emit(at..d, Class::Command);
-            return d;
+        if delim.is_whitespace() || delim.is_alphabetic() {
+            return (d, false);
         }
-        let end = match self.b[d + 1..].iter().position(|&c| c == delim) {
-            Some(p) => d + 1 + p + 1,
-            None => n,
-        };
-        self.emit(at..end, Class::Verbatim);
-        end
+        let body = d + delim.len_utf8();
+        let end = self.s[body..].find(delim).map_or(self.b.len(), |p| body + p + delim.len_utf8());
+        (end, true)
     }
 
     /// A math region starting at `from`, whose opener is `skip` bytes long
@@ -516,25 +560,24 @@ impl<'a, 'o> Scanner<'a, 'o> {
                     return None;
                 }
                 b'\\' => {
+                    if let Closer::Env(k) = closer {
+                        if let Some(end) = self.end_of(i, MATH_ENVS[usize::from(k)]) {
+                            self.emit(from..end, Class::Math);
+                            return Some(end);
+                        }
+                    }
                     let next = self.b.get(i + 1).copied();
                     match (closer, next) {
                         (Closer::Paren, Some(b')')) | (Closer::Bracket, Some(b']')) => {
                             self.emit(from..i + 2, Class::Math);
                             return Some(i + 2);
                         }
-                        (Closer::Env(k), Some(b'e')) => {
-                            let name = MATH_ENVS[usize::from(k)];
-                            if self.b[i..].starts_with(b"\\end{")
-                                && self.b[i + 5..].starts_with(name.as_bytes())
-                                && self.b.get(i + 5 + name.len()) == Some(&b'}')
-                            {
-                                let end = i + 5 + name.len() + 1;
-                                self.emit(from..end, Class::Math);
-                                return Some(end);
-                            }
-                            i += 2;
+                        (_, Some(c)) if c.is_ascii_alphabetic() || c == b'@' => {
+                            let name_end = self.name_end(i + 1);
+                            // A `\verb` is skipped whole: no `%` or closer
+                            // inside it counts.
+                            i = if &self.b[i + 1..name_end] == b"verb" { self.verb_end(name_end).0 } else { name_end };
                         }
-                        (_, Some(c)) if c.is_ascii_alphabetic() || c == b'@' => i = self.name_end(i + 1),
                         (_, Some(c)) => i += 1 + utf8_width(c),
                         (_, None) => i += 1,
                     }
@@ -855,11 +898,134 @@ mod tests {
         assert!(style_line("", TexCont::None, &theme).is_empty());
     }
 
+    /// [`toks`], after checking that the classifier's [`next_cont`] leaves
+    /// the line in the state the styling scan does.
+    fn both(line: &str, cont: TexCont) -> (Vec<(String, Class)>, TexCont) {
+        let got = toks(line, cont);
+        assert_eq!(next_cont(line, cont), got.1, "next_cont vs scan on {line:?} in {cont:?}");
+        got
+    }
+
+    fn verbatim_of(env: &str) -> TexCont {
+        TexCont::Verbatim(VERBATIM_ENVS.iter().position(|e| *e == env).unwrap() as u8)
+    }
+
+    // Review fixes (PR #206). Each test is the reviewer's input plus the
+    // carry it leaves.
+
+    #[test]
+    fn listing_options_open_nothing() {
+        let lst = verbatim_of("lstlisting");
+        let (tokens, next) = both(r"\begin{lstlisting}[escapeinside={$$}{@@}]", TexCont::None);
+        assert_eq!(next, lst);
+        // The options are still read as TeX for colour.
+        assert_eq!(tokens[..4], [t(r"\begin", Command), t("{", Punct), t("lstlisting", EnvName), t("}", Punct)]);
+        assert_eq!(both("x = $a$ % c", next), (vec![t("x = $a$ % c", Verbatim)], lst));
+        assert_eq!(both(r"\end{lstlisting} \x", next), (vec![t(r"\end", Command), t("{", Punct), t("lstlisting", EnvName), t("}", Punct), t(r"\x", Command)], TexCont::None));
+        // Nothing else on the opener line takes over the carry either.
+        for opener in [
+            r"\begin{lstlisting}[a] \[",
+            r"\begin{lstlisting} $$",
+            r"\begin{lstlisting} % c",
+            r"\begin{lstlisting} \begin{align}",
+            r"\begin{lstlisting} \begin{verbatim}",
+            r"\begin{lstlisting} \begin{minted}",
+        ] {
+            assert_eq!(both(opener, TexCont::None).1, lst, "{opener:?}");
+        }
+        assert_eq!(both(r"\begin{minted}{tex} \[", TexCont::None).1, verbatim_of("minted"));
+    }
+
+    #[test]
+    fn verb_inside_math_is_consumed_whole() {
+        assert_eq!(
+            both(r"\[\hbox{\verb|%|}\] then \x", TexCont::None),
+            (vec![t(r"\[\hbox{\verb|%|}\]", Math), t(r"\x", Command)], TexCont::None)
+        );
+        assert_eq!(both(r"$\verb|$|$ y", TexCont::None), (vec![t(r"$\verb|$|$", Math)], TexCont::None));
+        // Entered inside display math: the `\]` in the `\verb` closes nothing.
+        assert_eq!(both(r"\verb|\]| \] z", TexCont::DisplayBracket), (vec![t(r"\verb|\]| \]", Math)], TexCont::None));
+        let eq = TexCont::MathEnv(0);
+        assert_eq!(both(r"\verb+\end{equation}+ %", eq), (vec![t(r"\verb+\end{equation}+ ", Math), t("%", Comment)], eq));
+    }
+
+    #[test]
+    fn spaces_before_an_environment_argument() {
+        let eq = TexCont::MathEnv(MATH_ENVS.iter().position(|e| *e == "equation").unwrap() as u8);
+        assert_eq!(both(r"\begin {equation}", TexCont::None), (vec![t(r"\begin {equation}", Math)], eq));
+        assert_eq!(both(r"x \end {equation} y", eq), (vec![t(r"x \end {equation}", Math)], TexCont::None));
+        assert_eq!(both("\\end\t{equation}", eq).1, TexCont::None);
+        assert_eq!(both(r"\begin {equation}x\end  {equation}.", TexCont::None).1, TexCont::None);
+        // The name must still match exactly.
+        assert_eq!(both(r"\end {equation*}", eq).1, eq);
+        assert_eq!(both(r"\endx{equation}", eq).1, eq);
+        // Every kind of environment.
+        assert_eq!(
+            both(r"\begin {document}", TexCont::None),
+            (vec![t(r"\begin", Command), t("{", Punct), t("document", EnvName), t("}", Punct)], TexCont::None)
+        );
+        let v = verbatim_of("verbatim");
+        assert_eq!(both(r"\begin {verbatim}", TexCont::None).1, v);
+        assert_eq!(both(r"a \end {verbatim} \x", v), (vec![t("a ", Verbatim), t(r"\end", Command), t("{", Punct), t("verbatim", EnvName), t("}", Punct), t(r"\x", Command)], TexCont::None));
+        let lst = verbatim_of("lstlisting");
+        assert_eq!(both(r"\begin	{lstlisting}", TexCont::None).1, lst);
+        assert_eq!(both(r"\end {lstlisting}", lst).1, TexCont::None);
+        assert_eq!(both(r"  \end {comment}", verbatim_of("comment")).1, TexCont::None);
+    }
+
+    #[test]
+    fn a_comment_block_closes_only_on_a_line_of_its_own() {
+        let c = verbatim_of("comment");
+        let line = r"The marker is \end{comment}, not this line.";
+        assert_eq!(both(line, c), (vec![t(line, Verbatim)], c));
+        assert_eq!(both(r"\end{comment} x", c).1, c);
+        assert_eq!(both(r"\[ $$", c), (vec![t(r"\[ $$", Verbatim)], c));
+        // Leading (and trailing) blanks are fine.
+        assert_eq!(
+            both("  \\end{comment}\t", c),
+            (vec![t("  ", Verbatim), t(r"\end", Command), t("{", Punct), t("comment", EnvName), t("}", Punct)], TexCont::None)
+        );
+        assert_eq!(both(r"\end{comment}", c).1, TexCont::None);
+        // Not on the opener's line either.
+        assert_eq!(both(r"\begin{comment} \end{comment}", TexCont::None).1, c);
+        // The other verbatim environments still close mid-line.
+        assert_eq!(both(r"x \end{verbatim} y", verbatim_of("verbatim")).1, TexCont::None);
+    }
+
+    #[test]
+    fn verb_takes_a_unicode_delimiter() {
+        assert_eq!(
+            both(r"\verb§a%b§ \emph{next}", TexCont::None),
+            (vec![t(r"\verb§a%b§", Verbatim), t(r"\emph", Command), t("{", Punct), t("}", Punct)], TexCont::None)
+        );
+        assert_eq!(body(r"\verb*→x %→ \y"), [t(r"\verb*→x %→", Verbatim), t(r"\y", Command)]);
+        assert_eq!(body("\\verb😀%😀 % c"), [t("\\verb😀%😀", Verbatim), t("% c", Comment)]);
+        assert_eq!(body(r"\verb1x%1 \y"), [t(r"\verb1x%1", Verbatim), t(r"\y", Command)]);
+        // A letter, Unicode or not, or a space, is no delimiter.
+        assert_eq!(body(r"\verbé x"), [t(r"\verb", Command)]);
+        assert_eq!(body(r"\verb*a%a"), [t(r"\verb*", Command), t("%a", Comment)]);
+        assert_eq!(body("\\verb\u{a0}x"), [t(r"\verb", Command)]);
+    }
+
+    #[test]
+    fn braces_protect_a_bracket_in_a_short_title() {
+        let bold = |line: &str| -> Vec<String> {
+            let (scanned, _) = scan(line, TexCont::None);
+            assert_eq!(next_cont(line, TexCont::None), TexCont::None);
+            scanned.bold.iter().map(|r| line.chars().skip(r.start).take(r.len()).collect()).collect()
+        };
+        assert_eq!(bold(r"\section[Short {]} title]{Long}"), ["Long"]);
+        assert_eq!(bold(r"\section[{]}]{L} x"), ["L"]);
+        assert_eq!(bold(r"\section[{{]}}]{L}"), ["L"]);
+        assert_eq!(bold(r"\section[a]{L}"), ["L"]);
+    }
+
     /// The classifier's shortcut and the full scan agree on the state.
     #[test]
     fn next_cont_matches_scan() {
-        let lines = ["plain", r"\[", "$$", r"\begin{verbatim}", r"\end{verbatim}", r"\]", "% $$", r"\begin{align}", r"\end{align}", ""];
-        let conts = [TexCont::None, TexCont::DisplayDollars, TexCont::DisplayBracket, TexCont::MathEnv(2), TexCont::Verbatim(3)];
+        let lines = ["plain", r"\[", "$$", r"\begin{verbatim}", r"\end{verbatim}", r"\]", "% $$", r"\begin{align}", r"\end{align}", "",
+            r"\begin{lstlisting}[$$]", r"\end {lstlisting}", r"  \end{comment}", r"x \end{comment}", r"\[\verb|\]|"];
+        let conts = [TexCont::None, TexCont::DisplayDollars, TexCont::DisplayBracket, TexCont::MathEnv(2), TexCont::Verbatim(2), TexCont::Verbatim(3), TexCont::Verbatim(4)];
         for line in lines {
             for cont in conts {
                 assert_eq!(next_cont(line, cont), scan(line, cont).1, "{line:?} in {cont:?}");
@@ -871,7 +1037,8 @@ mod tests {
     #[test]
     fn never_panics_and_tokens_are_ordered() {
         let pool = ["\\", "%", "{", "}", "$", "$$", "[", "]", "\\[", "\\]", "\\(", "\\)", "\\verb", "|", "é", "a", " ",
-            "\\begin{verbatim}", "\\end{verbatim}", "\\begin{align*}", "\\end{align*}", "\\section", "*", "\\begin", "{x"];
+            "\\begin{verbatim}", "\\end{verbatim}", "\\begin{align*}", "\\end{align*}", "\\section", "*", "\\begin", "{x",
+            "§", "🙂", "\\end {verbatim}", "\\end{comment}", "\\begin{lstlisting}", "\\verb§", "\t"];
         let mut seed = 0x9e3779b97f4a7c15u64;
         let mut next = || {
             seed ^= seed << 13;
@@ -879,7 +1046,7 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        let conts = [TexCont::None, TexCont::DisplayDollars, TexCont::DisplayBracket, TexCont::MathEnv(3), TexCont::Verbatim(0)];
+        let conts = [TexCont::None, TexCont::DisplayDollars, TexCont::DisplayBracket, TexCont::MathEnv(3), TexCont::Verbatim(0), TexCont::Verbatim(4)];
         for _ in 0..4000 {
             let k = (next() % 10) as usize;
             let line: String = (0..k).map(|_| pool[(next() % pool.len() as u64) as usize]).collect();
