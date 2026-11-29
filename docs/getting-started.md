@@ -66,6 +66,7 @@ It never overwrites a config you already have unless you add `--force`.
 | **Terminal** | truecolor (24-bit), 256-color or 16-color support |
 | **Font** | a [Nerd Font](https://www.nerdfonts.com/) — or set `glyphs.nerd_fonts = false` |
 | **PDF export only** | `pandoc` and a layout engine: `brew install pandoc typst` on macOS; on Linux, pandoc from your package manager and typst from [its releases](https://github.com/typst/typst/releases) |
+| **Mermaid only** | [Merman CLI](mermaid.md) (0.11.0 tested), for Mermaid previews and diagram export |
 
 Markdown, text and HTML export need nothing beyond the binary.
 
