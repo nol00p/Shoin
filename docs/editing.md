@@ -372,10 +372,13 @@ middle or the bottom of the pane. The cursor stays where it is.
   fewer than five characters to the line's end, or `2dd`, `2yy`, `2>>`,
   `2cc`, `2<<`, `2guu`, `2gUU`, `2g~~`, `2Y` or `3J` on the last line. Higher up, `5dd` with two lines left
   deletes them both.
-- A linewise yank or case change lands at the start of its range. `yk`,
-  `ygg` and `Vky` keep the column. `guu` and `gUU` land on the first
-  non-blank, and `Vgu` and `VU` land at the start of the line. Undo and
-  redo of a case change return there.
+- A linewise yank or case change lands on the first line of its range.
+  Upward yanks such as `yk`, `ygg` and `Vky` keep the goal column where
+  the destination line allows. Without a count, `guu` and `gUU` usually land
+  on the first non-blank and can stay where they are if already before it.
+  With a count they can keep the original column. `Vgu` and `VU` land at
+  the start of the line unless the cursor is above the selection’s anchor.
+  Undo and redo of a case change return to where the change landed.
 - In a file with no final newline, a new empty last line (`o` then `Esc`,
   `A` `Enter` `Esc`, `p`, `:t $`, a change ending in `Enter`) stays a line
   with the cursor on it, and saving writes it, as in Vim. In Insert, `End`

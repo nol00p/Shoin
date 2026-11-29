@@ -16,8 +16,9 @@ since `notes.md` is the document itself, its Markdown export is named
 `notes-export.md`.
 
 HTML and PDF export run in the background. You can keep editing while they
-run. Before writing, Shoin checks again that the destination is unchanged
-and still distinct from the document and anything the export reads from it.
+run. Before writing, Shoin rechecks the destination’s identity and metadata.
+It also checks that the destination is distinct from the document and anything
+the export reads from it.
 
 ## From the shell
 

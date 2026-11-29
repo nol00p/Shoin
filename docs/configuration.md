@@ -112,9 +112,11 @@ Working-directory config (steps 3 and 4) cannot enable `mermaid_renderer`.
 ## Details
 
 - On 16- and 256-color terminals, Shoin draws selections, search matches
-  and substitution confirmations in their own text colors. Text on `==highlight==` uses the highlight’s
-  text color. Explicit palette colors are kept, and truecolor terminals
-  continue to use the theme’s RGB colors.
+  and substitution confirmations in their own text colors. Text on a
+  `==highlight==` is drawn in black or white if its text color maps to the
+  highlight background’s palette slot. Otherwise it keeps its text color.
+  Explicit palette colors are kept, and truecolor terminals continue to use
+  the theme’s RGB colors.
 - A parse error keeps the running config instead of dropping you into a broken
   one. A malformed binding is skipped with a warning, never fatal.
 - Bindings match exactly, so one that is also the start of a longer binding

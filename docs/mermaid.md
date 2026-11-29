@@ -43,8 +43,9 @@ shoin --config "${XDG_CONFIG_HOME:-$HOME/.config}/shoin" -R examples/mermaid/REA
 ```
 
 In the editor, moving the cursor into a fence reveals its entire source.
-A Visual selection, search match or substitution match in the fence also
-reveals it, as does turning concealment off. When a diagram fails, times
+A Visual selection that touches the fence, a search that lands in the fence
+or a substitution confirmation that touches it also reveals the source.
+Turning concealment off shows the source as well. When a diagram fails, times
 out or cannot fit, a status row at the fence explains why. A missing
 executable shows an installation hint. Styled `--render` output waits briefly
 for previews. Redirected plain output uses the Mermaid source.
