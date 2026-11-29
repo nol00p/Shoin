@@ -11,6 +11,7 @@
   <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg">
   <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-orange.svg">
   <a href="https://cli.masoko.net/tools/shoin/"><img alt="Shoin on The Terminal Index" src="https://cli.masoko.net/badge/shoin.svg"></a>
+  <a href="https://x.com/NoL00p"><img alt="X: @NoL00p" src="https://img.shields.io/badge/X-%40NoL00p-black?logo=x"></a>
 </p>
 
 <p align="center">
@@ -189,6 +190,8 @@ Files, and Config, which explains every option.
 - [Design notes](docs/design.md) — why Shoin works the way it does
 - Reference: [keys](docs/reference/keys.md) · [commands](docs/reference/commands.md) · [command line](docs/reference/cli.md)
 - [Changelog](CHANGELOG.md)
+
+News and updates: [@NoL00p on X](https://x.com/NoL00p).
 
 ## License
 
