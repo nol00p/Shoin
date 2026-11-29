@@ -122,6 +122,9 @@
 - The view keeps the same text on top when the rows around it change
   height or re-wrap: a diagram arriving or going, a resize, a split, a
   new measure (#188).
+- In iTerm2 and WezTerm, the box of a picture cut off by the top or
+  bottom of the screen says "shown once it is all on screen", or
+  "too tall to show on this screen" if the picture cannot fit (#202).
 
 **Reading**
 
@@ -142,6 +145,11 @@
   PNG previews, export and the limits, with demo notes in
   `examples/mermaid/` for seven diagram families and three stress cases
   (#188).
+- The guides and in-app help are updated for this release, and Getting
+  Started lists Merman CLI for Mermaid. The README has two new recordings
+  of Mermaid diagrams, as text and as pictures, and fresh recordings of
+  the splash screen, formatting, editing, transclusion and reading
+  (#200, #201, #202, #203).
 
 **Fixes**
 

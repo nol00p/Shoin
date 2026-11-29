@@ -39,9 +39,10 @@ desk built into a bay by the window, and nothing else in the room.
   their columns in the file as you type.
   → [Live preview](docs/live-preview.md)
 - **Diagrams from plain text.** A `mermaid` fence draws as a diagram, in
-  text or as a picture on Kitty and iTerm2, and HTML and PDF export draw it
-  as an image. The cursor in the fence shows its source. Off until you
-  install the [Merman CLI](https://github.com/Latias94/merman) and set
+  text, or as a picture on kitty, Ghostty, WezTerm or iTerm2 with
+  `mermaid_graphics`, and HTML and PDF export draw it as an image. The
+  cursor in the fence shows its source. Off until you install the
+  [Merman CLI](https://github.com/Latias94/merman) and set
   `mermaid_renderer`. → [Mermaid](docs/mermaid.md)
 - **Vim grammar, plus writer verbs.** Operators, motions, text objects, counts,
   registers and `.` — and `gb` for bold, `gt` to tick a task, `g1`–`g6` for
@@ -89,6 +90,15 @@ as the cursor leaves.
 
 <p align="center">
   <img src="docs/media/mermaid.gif" alt="A note with a flowchart and a sequence diagram drawn as text; the cursor entering a fence shows its Mermaid source, and a message added to the sequence diagram appears in it once the cursor leaves" width="800">
+</p>
+
+**Mermaid as pictures** — a state diagram and an ER diagram drawn as PNGs
+with `mermaid_graphics = true`; the cursor in a fence shows its source, and a
+new field shows in the picture once the cursor leaves. Needs kitty, Ghostty,
+WezTerm or iTerm2.
+
+<p align="center">
+  <img src="docs/media/mermaid-pictures.gif" alt="A note with a state diagram and an ER diagram drawn as pictures; the cursor entering a fence shows its Mermaid source, and a field added to the ER diagram appears in the picture once the cursor leaves" width="800">
 </p>
 
 **Editing prose with Vim's grammar** — `ciw` and `.`, moving a paragraph with
