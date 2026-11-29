@@ -109,14 +109,15 @@ impl App {
         let line = self.buffer.line_text(at.line);
         let next = line.chars().nth(at.col);
         let prev = at.col.checked_sub(1).and_then(|i| line.chars().nth(i));
+        let tex = self.buffer.syntax == crate::text::buffer::Syntax::Tex;
 
         // Typing the closer that is already sitting there steps over it, so
         // finishing a pair by hand does not leave a stray second one.
-        if closer_of(c).is_some() && next == Some(c) {
+        if closer_of(c, tex).is_some() && next == Some(c) {
             self.buffer.cursor.set_col(at.col + 1);
             return true;
         }
-        let Some(close) = pair_for(c) else {
+        let Some(close) = pair_for(c, tex) else {
             return false;
         };
         // Wrapping existing text is what Visual `gb`/`gl` are for; here it
@@ -149,7 +150,8 @@ impl App {
         let line = self.buffer.line_text(at.line);
         let open = line.chars().nth(at.col - 1);
         let close = line.chars().nth(at.col);
-        if open.and_then(pair_for) != close || close.is_none() {
+        let tex = self.buffer.syntax == crate::text::buffer::Syntax::Tex;
+        if open.and_then(|o| pair_for(o, tex)) != close || close.is_none() {
             return false;
         }
         let idx = self.buffer.char_index(at);

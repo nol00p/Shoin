@@ -878,6 +878,9 @@ Ctrl-w q c / o / w :: close · keep only this · cycle
 Ctrl-w > < + - :: wider · narrower · taller · shorter; takes a count
 Ctrl-w = :: equal sizes again
 
+## TeX files
+.tex :: TeX source, highlighted: commands, environments, comments, math and verbatim. No Markdown preview; the Markdown verbs (gb, g1, the list keys, gf, :export) say they are not available. Vim editing is unchanged. ` and ' do not auto-pair
+
 ## Reloading config
 :reload :e! :: re-read the config
 ";
@@ -950,6 +953,7 @@ mod tests {
         for (word, cat, expect) in [
             ("tree", "Files", "File tree"),
             ("finder", "Files", "Fuzzy finder"),
+            ("tex", "Files", "TeX files"),
             ("registers", "Editing", "Registers"),
             ("gb", "Writing", "gb"),
             (":view", "View", ":view"),

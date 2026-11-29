@@ -13,7 +13,8 @@
 //!      below them are SPLICED to follow the edit's line shift, so they keep
 //!      matching their (renumbered) source instead of re-parsing the rest of
 //!      the document.
-//!   3. Every entry is then checked against its block kind, and those inside
+//!   3. Every entry is then checked against its block kind (and, in a TeX
+//!      buffer, the highlighter state entering the line), and those inside
 //!      the touched lines are VERIFIED against their source line by comparing
 //!      chars straight off the rope (no allocation). A line outside them is
 //!      known to hold the same text, so reading it again would only confirm
@@ -46,8 +47,9 @@ use crate::render::hidden::{self, Hidden};
 use crate::render::layout::{
     content_column, no_wrap, tab_stop, text_width, wrap_hanging, wrap_with_inset, RowSource, VisualRow, MIN_WRAP_WIDTH,
 };
-use crate::render::markdown::{self, block::BlockKind};
+use crate::render::markdown::{self, block::{BlockKind, Open}};
 use crate::render::mermaid::{PicturePreview, Preview, MAX_SOURCE_BYTES};
+use crate::render::tex::TexCont;
 use crate::render::theme::Theme;
 use crate::transclude::preview::{self, Diagram, Expansion, Picture};
 use crate::render::StyledSpan;
@@ -59,6 +61,10 @@ pub struct LineEntry {
     pub source: String,
     /// The block kind it was built under; a change here re-parses the line.
     pub block: BlockKind,
+    /// In a TeX buffer, the highlighter's state entering the line
+    /// ([`tex_cont`]), which the block kind does not say; a change here
+    /// re-parses the line too. Always `None` in any other buffer.
+    pub tex: TexCont,
     /// Base styled spans in SOURCE coordinates, before any frame overlay.
     pub styled: Vec<StyledSpan>,
     /// The line's conceal map (empty ops when nothing conceals).
@@ -128,8 +134,8 @@ impl LineEntry {
 
     /// True when the entry still describes `line` of `buffer`, compared without
     /// allocating a `String` per line.
-    fn matches(&self, buffer: &Buffer, line: usize, block: &BlockKind) -> bool {
-        if &self.block != block {
+    fn matches(&self, buffer: &Buffer, line: usize, block: &BlockKind, tex: TexCont) -> bool {
+        if &self.block != block || self.tex != tex {
             return false;
         }
         let slice = buffer.rope.line(line);
@@ -488,20 +494,25 @@ impl RenderCache {
             // to compare it allocated a String for every fence line in the
             // document, on every frame.
             static PARAGRAPH: BlockKind = BlockKind::Paragraph;
+            let is_tex = doc.buffer.syntax == Syntax::Tex;
             for line in 0..n {
                 let block = doc.blocks.kinds.get(line).unwrap_or(&PARAGRAPH);
-                // Outside the suspect lines only the block kind can have moved
-                // (an opened fence restyles everything below it).
+                let tex = if is_tex { tex_cont(doc, line) } else { TexCont::None };
+                // Outside the suspect lines only the block kind (or a TeX
+                // line's entering state) can have moved: an opened fence or
+                // verbatim environment restyles everything below it.
                 let valid = self.entries[line].as_ref().is_some_and(|e| {
                     if suspect.contains(&line) {
-                        e.matches(&doc.buffer, line, block)
+                        e.matches(&doc.buffer, line, block, tex)
                     } else {
-                        &e.block == block
+                        // Not read at all outside TeX: this walk is every
+                        // line of the document, on every edit.
+                        &e.block == block && (!is_tex || e.tex == tex)
                     }
                 });
                 if !valid {
                     self.builds += 1;
-                    let mut entry = build(app, doc, line, block.clone(), measure);
+                    let mut entry = build(app, doc, line, block.clone(), tex, measure);
                     entry.id = self.builds;
                     self.entries[line] = Some(Box::new(entry));
                 }
@@ -1204,9 +1215,21 @@ fn spacer_rows(spacing: usize, doc: &BufferState, line: usize, n: usize) -> usiz
     }
 }
 
+/// The TeX highlighter's state entering `line` of a TeX buffer, as the block
+/// cache classified it.
+fn tex_cont(doc: &BufferState, line: usize) -> TexCont {
+    match doc.blocks.carry.get(line).map(|c| &c.open) {
+        Some(Open::Tex(cont)) => *cont,
+        _ => TexCont::None,
+    }
+}
+
 /// Parse and wrap one line. The single scan is handed to both the styler and
 /// the conceal map — the two used to scan the line independently.
-fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, measure: u16) -> LineEntry {
+///
+/// `tex` is the TeX highlighter's state entering the line ([`tex_cont`]),
+/// read only in a TeX buffer.
+fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, tex: TexCont, measure: u16) -> LineEntry {
     let cfg = &app.config;
     let source = doc.buffer.line_text(line);
 
@@ -1219,20 +1242,27 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, measure: u
         other => other,
     };
 
-    let inline = if block.allows_inline() {
+    // A TeX line has no Markdown inline spans to scan (nothing conceals in
+    // TeX), and its own highlighter needs the state entering it.
+    let is_tex = doc.buffer.syntax == Syntax::Tex;
+    let inline = if block.allows_inline() && !is_tex {
         markdown::inline::scan_styled(&source, &cfg.markdown)
     } else {
         Vec::new()
     };
-    let mut styled = markdown::style_line_with(
-        &source,
-        block.clone(),
-        doc.buffer.syntax,
-        &app.theme,
-        &cfg.markdown,
-        &inline,
-        cfg.editor.tab_width,
-    );
+    let mut styled = if is_tex {
+        crate::render::tex::style_line(&source, tex, &app.theme)
+    } else {
+        markdown::style_line_with(
+            &source,
+            block.clone(),
+            doc.buffer.syntax,
+            &app.theme,
+            &cfg.markdown,
+            &inline,
+            cfg.editor.tab_width,
+        )
+    };
     let guides = guides_for(&source, &block, cfg.editor.tab_width);
     indent::apply(&mut styled, &guides, &app.theme, &cfg.glyphs);
 
@@ -1336,6 +1366,7 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, measure: u
         leading_shift,
         source,
         block,
+        tex: if is_tex { tex } else { TexCont::None },
         styled,
         cmap,
         hang_raw,

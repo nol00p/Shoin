@@ -354,7 +354,7 @@ pub fn file_icon(name: &str) -> (&'static str, IconKind) {
     let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext {
         "md" | "markdown" | "mdx" => (MARKDOWN, IconKind::Prose),
-        "txt" | "text" | "org" | "rst" => ("\u{f15c}", IconKind::Prose), // file-text
+        "txt" | "text" | "org" | "rst" | "tex" => ("\u{f15c}", IconKind::Prose), // file-text
         "rs" => (RUST, IconKind::Code),
         "py" => ("\u{e73c}", IconKind::Code),           // dev-python
         "js" | "mjs" | "cjs" => ("\u{e74e}", IconKind::Code), // dev-javascript
@@ -479,6 +479,7 @@ mod tests {
     #[test]
     fn icons_follow_the_file_type() {
         assert_eq!(file_icon("notes.md").1, IconKind::Prose);
+        assert_eq!(file_icon("paper.TeX"), ("\u{f15c}", IconKind::Prose), "the .txt glyph");
         assert_eq!(file_icon("README").1, IconKind::Prose);
         assert_eq!(file_icon("app.rs"), (RUST, IconKind::Code));
         assert_eq!(file_icon("Cargo.lock"), (RUST, IconKind::Code));

@@ -1,40 +1,902 @@
 //! TeX highlighting, for `.tex` buffers ([`Syntax::Tex`]).
 //!
-//! A stub: every line is body text, styled as a `.txt` line is. The render
-//! path already calls it for TeX lines, so the highlighter can grow here
-//! without touching the Markdown styler.
+//! Built without a dependency, like fenced code ([`super::markdown::code`]):
+//! a per-line scanner that knows the handful of things a TeX reader wants to
+//! tell apart, not a TeX parser. It has no notion of catcodes, macros or
+//! packages.
 //!
-//! TODO(tex phase 1): commands, `\begin{…}`/`\end{…}`, brace and bracket
-//! arguments, `%` comments, math regions, verbatim bodies left alone. See
-//! `local/tex-spec.md`, "Highlighting".
+//! | Token | Style |
+//! | --- | --- |
+//! | `\name`, `\@name`, a control symbol (`\\`, `\%`, `\,`) | `syntax_keyword` |
+//! | the name in `\begin{name}` / `\end{name}` | `syntax_function` |
+//! | `{` `}` `[` `]` `&` `~` | `syntax_punct` |
+//! | `%` to the end of the line, not `\%` | `syntax_comment` |
+//! | math: `$…$`, `$$…$$`, `\(…\)`, `\[…\]`, math environments | `code` |
+//! | verbatim: `verbatim`, `verbatim*`, `lstlisting`, `minted`, `comment` environments, `\verb|…|` | `code` on `code_bg` |
+//! | the brace argument of `\section` and its kin | bold, on top of the above |
+//!
+//! What crosses a line is [`TexCont`]: an open display math region, math
+//! environment or verbatim environment. It rides in the block cache's carry
+//! ([`Open::Tex`]), as a fence's lexer state does, so the incremental rescan
+//! there stops as soon as the state leaving a line is what it was. Inline
+//! math (`$…$`, `\(…\)`) and a sectioning argument end at the end of their
+//! line, open or not: a stray `$` styles one line, not the rest of the file.
+//! An unclosed display region or environment runs to the end of the file, as
+//! an unclosed fence does.
+//!
+//! Checked against Neovim 0.11.5's `syntax/tex.vim`: `\%` is not a comment, a
+//! `%` inside `\verb|…|` or `verbatim` is not one either, a `%` inside math is,
+//! and `\begin{verbatim}` makes the rest of its own line verbatim.
 //!
 //! [`Syntax::Tex`]: crate::text::buffer::Syntax::Tex
+//! [`Open::Tex`]: super::markdown::block::Open::Tex
+
+use std::ops::Range;
 
 use super::theme::{Attrs, Color, Style, Theme};
 use super::StyledSpan;
 
-/// The spans for one line of a TeX buffer, covering all of it (`len`
-/// characters), as [`crate::render::markdown::style_line_with`] returns.
-pub fn style_line(line: &str, theme: &Theme) -> Vec<StyledSpan> {
+/// Math environments: their body, and the `\begin`/`\end` lines around it,
+/// are math.
+const MATH_ENVS: &[&str] = &[
+    "equation", "equation*", "align", "align*", "gather", "gather*", "multline", "multline*", "flalign",
+    "flalign*", "alignat", "alignat*", "eqnarray", "eqnarray*", "math", "displaymath",
+];
+
+/// Environments whose body is taken as it is: no commands, comments or math.
+const VERBATIM_ENVS: &[&str] = &["verbatim", "verbatim*", "lstlisting", "minted", "comment"];
+
+/// Whether a verbatim environment's body starts on the line after its opener
+/// (`\begin{minted}{python}`, `\begin{lstlisting}[language=C]`: the rest of
+/// the opener line is its arguments), rather than right after `\begin{…}`.
+fn body_starts_next_line(env: u8) -> bool {
+    matches!(VERBATIM_ENVS[usize::from(env)], "lstlisting" | "minted")
+}
+
+/// Commands whose brace argument is a heading: it is drawn bold.
+const SECTIONING: &[&str] = &[
+    "part", "chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph", "title",
+];
+
+/// The scanner state entering a line. Small and `Copy` on purpose, as
+/// [`super::markdown::code::Cont`] is: it is stored per line in the block
+/// cache's carry and compared on every incremental rescan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TexCont {
+    /// Body text.
+    #[default]
+    None,
+    /// Inside `$$…$$`.
+    DisplayDollars,
+    /// Inside `\[…\]`.
+    DisplayBracket,
+    /// Inside a math environment, `MATH_ENVS[i]`, closed by its own `\end`.
+    MathEnv(u8),
+    /// Inside a verbatim environment, `VERBATIM_ENVS[i]`, closed by its own
+    /// `\end` only.
+    Verbatim(u8),
+}
+
+/// What a run of characters is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// `\name` or a control symbol.
+    Command,
+    /// The name in `\begin{…}` / `\end{…}`.
+    EnvName,
+    /// `{` `}` `[` `]` `&` `~`.
+    Punct,
+    Comment,
+    /// A math region, delimiters included.
+    Math,
+    /// A verbatim body, or a whole `\verb|…|`.
+    Verbatim,
+}
+
+/// One classified run, in CHAR indices, as [`StyledSpan`] counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub range: Range<usize>,
+    pub class: Class,
+}
+
+/// What a scan found on one line: the tokens, in order and not overlapping
+/// (plain text is the gaps between them), and the sectioning arguments to
+/// draw bold. Both in char indices.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Scanned {
+    pub tokens: Vec<Token>,
+    pub bold: Vec<Range<usize>>,
+}
+
+/// The state leaving `line`, entered in `cont`. What the block classifier
+/// calls for every line; it keeps no tokens.
+pub fn next_cont(line: &str, cont: TexCont) -> TexCont {
+    // Body text with no `\` or `$` cannot open anything: the common prose
+    // line costs one pass over its bytes.
+    if cont == TexCont::None && !line.bytes().any(|b| b == b'\\' || b == b'$') {
+        return TexCont::None;
+    }
+    Scanner::new(line, None).run(cont)
+}
+
+/// Scan `line` entered in `cont`: its tokens, and the state leaving it.
+pub fn scan(line: &str, cont: TexCont) -> (Scanned, TexCont) {
+    let mut out = Scanned::default();
+    let next = Scanner::new(line, Some(&mut out)).run(cont);
+    to_chars(line, &mut out);
+    (out, next)
+}
+
+/// The spans for one line of a TeX buffer entered in `cont`, covering all of
+/// it (`len` characters), as [`crate::render::markdown::style_line_with`]
+/// returns.
+pub fn style_line(line: &str, cont: TexCont, theme: &Theme) -> Vec<StyledSpan> {
     let len = line.chars().count();
     if len == 0 {
         return Vec::new();
     }
     let base = Style { fg: theme.text, bg: Color::None, attrs: Attrs::default() };
-    vec![StyledSpan { range: 0..len, style: base }]
+    let (scanned, _) = scan(line, cont);
+    let mut out: Vec<StyledSpan> = Vec::with_capacity(scanned.tokens.len() * 2 + 1);
+    let mut at = 0;
+    for token in scanned.tokens {
+        if token.range.start > at {
+            out.push(StyledSpan { range: at..token.range.start, style: base });
+        }
+        let style = match token.class {
+            Class::Command => Style::fg(theme.syntax_keyword),
+            Class::EnvName => Style::fg(theme.syntax_function),
+            Class::Punct => Style::fg(theme.syntax_punct),
+            Class::Comment => Style::fg(theme.syntax_comment),
+            Class::Math => Style::fg(theme.code),
+            Class::Verbatim => Style { fg: theme.code, bg: theme.code_bg, attrs: Attrs::default() },
+        };
+        at = token.range.end;
+        out.push(StyledSpan { range: token.range, style });
+    }
+    if at < len {
+        out.push(StyledSpan { range: at..len, style: base });
+    }
+    // A bold range starts and ends on token edges (after the `{`, before the
+    // `}`, a comment or the end of the line), so each span is wholly inside
+    // one or wholly outside.
+    if !scanned.bold.is_empty() {
+        for span in &mut out {
+            if scanned.bold.iter().any(|b| b.start <= span.range.start && span.range.end <= b.end) {
+                span.style.attrs.bold = theme.bold_attr;
+            }
+        }
+    }
+    out
+}
+
+/// How a math region ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closer {
+    /// `$`, and it ends with the line too.
+    Dollar,
+    /// `\)`, and it ends with the line too.
+    Paren,
+    Dollars,
+    Bracket,
+    Env(u8),
+}
+
+impl Closer {
+    fn of(cont: TexCont) -> Option<Closer> {
+        match cont {
+            TexCont::DisplayDollars => Some(Closer::Dollars),
+            TexCont::DisplayBracket => Some(Closer::Bracket),
+            TexCont::MathEnv(k) => Some(Closer::Env(k)),
+            TexCont::None | TexCont::Verbatim(_) => None,
+        }
+    }
+}
+
+/// One pass over one line, in BYTE offsets (every character it looks for is
+/// ASCII, and a UTF-8 continuation byte never equals one). Tokens are turned
+/// into char offsets at the end ([`to_chars`]).
+struct Scanner<'a, 'o> {
+    b: &'a [u8],
+    out: Option<&'o mut Scanned>,
+}
+
+impl<'a, 'o> Scanner<'a, 'o> {
+    fn new(line: &'a str, out: Option<&'o mut Scanned>) -> Self {
+        Scanner { b: line.as_bytes(), out }
+    }
+
+    fn emit(&mut self, range: Range<usize>, class: Class) {
+        if range.is_empty() {
+            return;
+        }
+        if let Some(out) = self.out.as_deref_mut() {
+            out.tokens.push(Token { range, class });
+        }
+    }
+
+    fn emit_bold(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        if let Some(out) = self.out.as_deref_mut() {
+            out.bold.push(range);
+        }
+    }
+
+    /// The letters (and `@`) of a command name starting at `i`: where it ends.
+    fn name_end(&self, mut i: usize) -> usize {
+        while i < self.b.len() && (self.b[i].is_ascii_alphabetic() || self.b[i] == b'@') {
+            i += 1;
+        }
+        i
+    }
+
+    /// The brace argument right at `i` (`{name}`, no spaces, no nesting), as
+    /// the name's range and the offset past the `}`.
+    fn env_arg(&self, i: usize) -> Option<(Range<usize>, usize)> {
+        if self.b.get(i) != Some(&b'{') {
+            return None;
+        }
+        let rest = &self.b[i + 1..];
+        let close = rest.iter().position(|&c| c == b'}' || c == b'{' || c == b'\\' || c == b'%')?;
+        (rest[close] == b'}').then(|| (i + 1..i + 1 + close, i + close + 2))
+    }
+
+    /// Emit `\begin` or `\end` at `at` (the command ending at `cmd_end`) and
+    /// its argument: the offset past it and the environment's name.
+    fn begin_end(&mut self, at: usize, cmd_end: usize) -> (usize, Option<&'a str>) {
+        self.emit(at..cmd_end, Class::Command);
+        let Some((name, past)) = self.env_arg(cmd_end) else {
+            return (cmd_end, None);
+        };
+        self.emit(cmd_end..cmd_end + 1, Class::Punct);
+        self.emit(name.clone(), Class::EnvName);
+        self.emit(past - 1..past, Class::Punct);
+        (past, std::str::from_utf8(&self.b[name]).ok())
+    }
+
+    /// Where `\end{NAME}` first starts at or after `from`, and the offset past it.
+    fn find_end(&self, from: usize, name: &str) -> Option<(usize, usize)> {
+        let rest = &self.b[from..];
+        let mut k = 0;
+        while let Some(p) = rest[k..].windows(5).position(|w| w == b"\\end{") {
+            let at = k + p;
+            let after = &rest[at + 5..];
+            if after.starts_with(name.as_bytes()) && after.get(name.len()) == Some(&b'}') {
+                return Some((from + at, from + at + 5 + name.len() + 1));
+            }
+            k = at + 1;
+        }
+        None
+    }
+
+    /// The whole line, entered in `cont`: the state leaving it.
+    fn run(mut self, cont: TexCont) -> TexCont {
+        let n = self.b.len();
+        let mut i = 0;
+        let mut state = cont;
+        // Entered inside a region: finish it first.
+        if let TexCont::Verbatim(k) = state {
+            match self.find_end(0, VERBATIM_ENVS[usize::from(k)]) {
+                Some((at, _)) => {
+                    self.emit(0..at, Class::Verbatim);
+                    let cmd_end = at + 4;
+                    i = self.begin_end(at, cmd_end).0;
+                    state = TexCont::None;
+                }
+                None => {
+                    self.emit(0..n, Class::Verbatim);
+                    return state;
+                }
+            }
+        } else if let Some(closer) = Closer::of(state) {
+            match self.math(0, 0, closer) {
+                Some(end) => {
+                    i = end;
+                    state = TexCont::None;
+                }
+                None => return state,
+            }
+        }
+
+        // Brace depth on this line, and where a sectioning argument opened
+        // (the depth outside it), if one is open.
+        let mut depth = 0usize;
+        let mut bold: Option<(usize, usize)> = None;
+        // Just after a sectioning command, before its `{`: inside its `[…]`
+        // when the count is above zero.
+        let mut section: Option<usize> = None;
+        // A verbatim environment whose body starts on the next line.
+        let mut verbatim_next: Option<u8> = None;
+
+        while i < n {
+            let c = self.b[i];
+            if let Some(brackets) = section {
+                match c {
+                    b' ' | b'\t' => {}
+                    b'[' => section = Some(brackets + 1),
+                    b']' if brackets > 0 => section = Some(brackets - 1),
+                    b'{' if brackets == 0 => {}
+                    _ if brackets > 0 => {}
+                    _ => section = None,
+                }
+            }
+            match c {
+                b'%' => {
+                    if let Some((from, _)) = bold.take() {
+                        self.emit_bold(from..i);
+                    }
+                    self.emit(i..n, Class::Comment);
+                    i = n;
+                }
+                b'\\' => {
+                    let name_end = self.name_end(i + 1);
+                    if name_end == i + 1 {
+                        // A control symbol, or a lone `\` at the end of the line.
+                        let sym = self.b.get(i + 1).copied();
+                        match sym {
+                            Some(b'(') => match self.math(i, 2, Closer::Paren) {
+                                Some(end) => i = end,
+                                None => i = n,
+                            },
+                            Some(b'[') => match self.math(i, 2, Closer::Bracket) {
+                                Some(end) => i = end,
+                                None => {
+                                    state = TexCont::DisplayBracket;
+                                    i = n;
+                                }
+                            },
+                            Some(_) => {
+                                // The whole character: `\é` is one symbol.
+                                let w = utf8_width(self.b[i + 1]);
+                                self.emit(i..i + 1 + w, Class::Command);
+                                i += 1 + w;
+                            }
+                            None => {
+                                self.emit(i..i + 1, Class::Command);
+                                i += 1;
+                            }
+                        }
+                        continue;
+                    }
+                    let name = &self.b[i + 1..name_end];
+                    match name {
+                        b"verb" => {
+                            i = self.verb(i, name_end);
+                        }
+                        b"begin" => {
+                            let at = i;
+                            let arg = self.env_arg(name_end);
+                            let env = arg.as_ref().and_then(|(r, _)| std::str::from_utf8(&self.b[r.clone()]).ok());
+                            if let Some(k) = env.and_then(|e| MATH_ENVS.iter().position(|m| *m == e)) {
+                                let past = arg.map_or(name_end, |(_, past)| past);
+                                match self.math(at, past - at, Closer::Env(k as u8)) {
+                                    Some(end) => i = end,
+                                    None => {
+                                        state = TexCont::MathEnv(k as u8);
+                                        i = n;
+                                    }
+                                }
+                                continue;
+                            }
+                            let (past, env) = self.begin_end(at, name_end);
+                            i = past;
+                            if let Some(k) = env.and_then(|e| VERBATIM_ENVS.iter().position(|v| *v == e)) {
+                                let k = k as u8;
+                                if body_starts_next_line(k) {
+                                    verbatim_next = Some(k);
+                                    continue;
+                                }
+                                // The rest of the line is the body, up to
+                                // its own `\end`.
+                                match self.find_end(i, VERBATIM_ENVS[usize::from(k)]) {
+                                    Some((end_at, _)) => {
+                                        self.emit(i..end_at, Class::Verbatim);
+                                        i = self.begin_end(end_at, end_at + 4).0;
+                                    }
+                                    None => {
+                                        self.emit(i..n, Class::Verbatim);
+                                        if let Some((from, _)) = bold.take() {
+                                            self.emit_bold(from..n);
+                                        }
+                                        return TexCont::Verbatim(k);
+                                    }
+                                }
+                            }
+                        }
+                        b"end" => {
+                            i = self.begin_end(i, name_end).0;
+                        }
+                        _ => {
+                            let mut end = name_end;
+                            let is_section = SECTIONING.iter().any(|s| s.as_bytes() == name);
+                            if is_section && self.b.get(end) == Some(&b'*') {
+                                end += 1;
+                            }
+                            self.emit(i..end, Class::Command);
+                            if is_section && bold.is_none() {
+                                section = Some(0);
+                            }
+                            i = end;
+                        }
+                    }
+                }
+                b'$' => {
+                    if self.b.get(i + 1) == Some(&b'$') {
+                        match self.math(i, 2, Closer::Dollars) {
+                            Some(end) => i = end,
+                            None => {
+                                state = TexCont::DisplayDollars;
+                                i = n;
+                            }
+                        }
+                    } else {
+                        match self.math(i, 1, Closer::Dollar) {
+                            Some(end) => i = end,
+                            None => i = n,
+                        }
+                    }
+                }
+                b'{' => {
+                    self.emit(i..i + 1, Class::Punct);
+                    if section == Some(0) {
+                        section = None;
+                        bold = Some((i + 1, depth));
+                    }
+                    depth += 1;
+                    i += 1;
+                }
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if let Some((from, outer)) = bold {
+                        if depth == outer {
+                            self.emit_bold(from..i);
+                            bold = None;
+                        }
+                    }
+                    self.emit(i..i + 1, Class::Punct);
+                    i += 1;
+                }
+                b'[' | b']' | b'&' | b'~' => {
+                    self.emit(i..i + 1, Class::Punct);
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+        if let Some((from, _)) = bold {
+            self.emit_bold(from..n);
+        }
+        match verbatim_next {
+            Some(k) if state == TexCont::None => TexCont::Verbatim(k),
+            _ => state,
+        }
+    }
+
+    /// `\verb` at `at` (the name ends at `name_end`): an optional `*`, then
+    /// a delimiter, the body, and the same delimiter. All of it is verbatim;
+    /// with no closing delimiter, to the end of the line. Returns where the
+    /// scan goes on.
+    fn verb(&mut self, at: usize, name_end: usize) -> usize {
+        let n = self.b.len();
+        let mut d = name_end;
+        if self.b.get(d) == Some(&b'*') {
+            d += 1;
+        }
+        let Some(&delim) = self.b.get(d) else {
+            self.emit(at..d, Class::Command);
+            return d;
+        };
+        if delim == b' ' || delim == b'\t' || !delim.is_ascii() {
+            self.emit(at..d, Class::Command);
+            return d;
+        }
+        let end = match self.b[d + 1..].iter().position(|&c| c == delim) {
+            Some(p) => d + 1 + p + 1,
+            None => n,
+        };
+        self.emit(at..end, Class::Verbatim);
+        end
+    }
+
+    /// A math region starting at `from`, whose opener is `skip` bytes long
+    /// (none for a line entered inside it). Emits it, and any comment in it,
+    /// and returns the offset past its closer, or `None` when it runs to the
+    /// end of the line.
+    fn math(&mut self, from: usize, skip: usize, closer: Closer) -> Option<usize> {
+        let n = self.b.len();
+        let mut i = from + skip;
+        while i < n {
+            match self.b[i] {
+                b'%' => {
+                    self.emit(from..i, Class::Math);
+                    self.emit(i..n, Class::Comment);
+                    return None;
+                }
+                b'\\' => {
+                    let next = self.b.get(i + 1).copied();
+                    match (closer, next) {
+                        (Closer::Paren, Some(b')')) | (Closer::Bracket, Some(b']')) => {
+                            self.emit(from..i + 2, Class::Math);
+                            return Some(i + 2);
+                        }
+                        (Closer::Env(k), Some(b'e')) => {
+                            let name = MATH_ENVS[usize::from(k)];
+                            if self.b[i..].starts_with(b"\\end{")
+                                && self.b[i + 5..].starts_with(name.as_bytes())
+                                && self.b.get(i + 5 + name.len()) == Some(&b'}')
+                            {
+                                let end = i + 5 + name.len() + 1;
+                                self.emit(from..end, Class::Math);
+                                return Some(end);
+                            }
+                            i += 2;
+                        }
+                        (_, Some(c)) if c.is_ascii_alphabetic() || c == b'@' => i = self.name_end(i + 1),
+                        (_, Some(c)) => i += 1 + utf8_width(c),
+                        (_, None) => i += 1,
+                    }
+                }
+                b'$' => match closer {
+                    Closer::Dollar => {
+                        self.emit(from..i + 1, Class::Math);
+                        return Some(i + 1);
+                    }
+                    Closer::Dollars if self.b.get(i + 1) == Some(&b'$') => {
+                        self.emit(from..i + 2, Class::Math);
+                        return Some(i + 2);
+                    }
+                    _ => i += 1,
+                },
+                _ => i += 1,
+            }
+        }
+        self.emit(from..n, Class::Math);
+        None
+    }
+}
+
+/// The byte length of the UTF-8 character that starts with `first`.
+fn utf8_width(first: u8) -> usize {
+    match first {
+        0x00..=0x7f => 1,
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xff => 4,
+        // A continuation byte cannot start a character of a `&str`.
+        _ => 1,
+    }
+}
+
+/// Turn the byte offsets of a scan into char offsets. Tokens and bold ranges
+/// are each in increasing order, so one walk serves each list.
+fn to_chars(line: &str, out: &mut Scanned) {
+    if line.is_ascii() {
+        return;
+    }
+    let mut map = CharOf::new(line);
+    for token in &mut out.tokens {
+        token.range = map.at(token.range.start)..map.at(token.range.end);
+    }
+    let mut map = CharOf::new(line);
+    for range in &mut out.bold {
+        *range = map.at(range.start)..map.at(range.end);
+    }
+}
+
+/// A monotone byte → char offset map: each query starts where the last one
+/// stopped.
+struct CharOf<'a> {
+    b: &'a [u8],
+    byte: usize,
+    char: usize,
+}
+
+impl<'a> CharOf<'a> {
+    fn new(line: &'a str) -> Self {
+        CharOf { b: line.as_bytes(), byte: 0, char: 0 }
+    }
+
+    fn at(&mut self, byte: usize) -> usize {
+        debug_assert!(byte >= self.byte);
+        while self.byte < byte {
+            if self.b[self.byte] & 0xc0 != 0x80 {
+                self.char += 1;
+            }
+            self.byte += 1;
+        }
+        // Past a char's lead byte the count already includes it; offsets
+        // from the scanner always fall on char boundaries.
+        self.char
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Each token of `line` entered in `cont`, as (text, class), and the
+    /// state leaving it.
+    fn toks(line: &str, cont: TexCont) -> (Vec<(String, Class)>, TexCont) {
+        let (scanned, next) = scan(line, cont);
+        let text = |r: &Range<usize>| line.chars().skip(r.start).take(r.len()).collect::<String>();
+        (scanned.tokens.iter().map(|t| (text(&t.range), t.class)).collect(), next)
+    }
+
+    fn body(line: &str) -> Vec<(String, Class)> {
+        toks(line, TexCont::None).0
+    }
+
+    fn t(s: &str, c: Class) -> (String, Class) {
+        (s.to_string(), c)
+    }
+
+    use Class::*;
+
     #[test]
-    fn a_line_is_one_plain_span_for_now() {
+    fn commands_and_control_symbols() {
+        assert_eq!(body(r"a \emph x"), [t(r"\emph", Command)]);
+        assert_eq!(body(r"\@name x"), [t(r"\@name", Command)]);
+        assert_eq!(body(r"a\\b"), [t(r"\\", Command)]);
+        assert_eq!(body(r"\, \{ \é"), [t(r"\,", Command), t(r"\{", Command), t(r"\é", Command)]);
+        // A lone `\` at the end of a line.
+        assert_eq!(body("x \\"), [t("\\", Command)]);
+        // `\\` then a real comment.
+        assert_eq!(body(r"a \\% c"), [t(r"\\", Command), t("% c", Comment)]);
+    }
+
+    #[test]
+    fn a_percent_is_a_comment_unless_escaped() {
+        assert_eq!(body(r"50\% off % note"), [t(r"\%", Command), t("% note", Comment)]);
+        assert_eq!(body("% all of it {x} $y$"), [t("% all of it {x} $y$", Comment)]);
+        assert_eq!(body(r"\%"), [t(r"\%", Command)]);
+    }
+
+    #[test]
+    fn punctuation() {
+        assert_eq!(
+            body("a & b ~ [o] {x}"),
+            [t("&", Punct), t("~", Punct), t("[", Punct), t("]", Punct), t("{", Punct), t("}", Punct)]
+        );
+    }
+
+    #[test]
+    fn begin_and_end_name_the_environment() {
+        assert_eq!(
+            body(r"\begin{document}"),
+            [t(r"\begin", Command), t("{", Punct), t("document", EnvName), t("}", Punct)]
+        );
+        assert_eq!(
+            body(r"\end{itemize}"),
+            [t(r"\end", Command), t("{", Punct), t("itemize", EnvName), t("}", Punct)]
+        );
+        // No argument: a command and nothing else.
+        assert_eq!(body(r"\begin x"), [t(r"\begin", Command)]);
+    }
+
+    #[test]
+    fn a_sectioning_argument_is_bold_with_nested_braces() {
+        let line = r"\section{A {B} C} rest";
+        let (scanned, _) = scan(line, TexCont::None);
+        assert_eq!(scanned.bold, vec![(9..16)], "A {{B}} C");
+        assert_eq!(body(line)[0], t(r"\section", Command));
+        // Starred, with a short title, an inner command.
+        let line = r"\subsection*[S]{Long \emph{x}} y";
+        let (scanned, _) = scan(line, TexCont::None);
+        let bold: Vec<String> =
+            scanned.bold.iter().map(|r| line.chars().skip(r.start).take(r.len()).collect()).collect();
+        assert_eq!(bold, [r"Long \emph{x}"]);
+        assert_eq!(body(line)[0], t(r"\subsection*", Command));
+        // Unclosed: bold to the end of the line, or to a comment.
+        assert_eq!(scan(r"\title{Open", TexCont::None).0.bold, vec![(7..11)]);
+        assert_eq!(scan(r"\title{Open % c", TexCont::None).0.bold, vec![(7..12)]);
+        // Not a sectioning command, or no brace after it: nothing bold.
+        assert!(scan(r"\emph{x}", TexCont::None).0.bold.is_empty());
+        assert!(scan(r"\section x {y}", TexCont::None).0.bold.is_empty());
+        assert!(scan(r"\sectionx{y}", TexCont::None).0.bold.is_empty());
+    }
+
+    #[test]
+    fn sectioning_is_drawn_bold_in_the_text_colour() {
         let theme = Theme::default();
-        let spans = style_line("\\section{Intro} % $x$", &theme);
-        assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].range, 0..21);
-        assert_eq!(spans[0].style.fg, theme.text);
-        assert!(style_line("", &theme).is_empty());
+        let spans = style_line(r"\section{Intro} x", TexCont::None, &theme);
+        let intro = spans.iter().find(|s| s.range == (9..14)).unwrap();
+        assert_eq!(intro.style.fg, theme.text);
+        assert!(intro.style.attrs.bold);
+        let rest = spans.last().unwrap();
+        assert!(!rest.style.attrs.bold, "{spans:?}");
+    }
+
+    #[test]
+    fn inline_math_on_one_line() {
+        assert_eq!(body(r"a $x^2 + \alpha$ b"), [t(r"$x^2 + \alpha$", Math)]);
+        assert_eq!(body(r"\(x\) y"), [t(r"\(x\)", Math)]);
+        assert_eq!(body(r"$a$$b$"), [t("$a$", Math), t("$b$", Math)]);
+        // `\$` closes nothing, inside or out.
+        assert_eq!(body(r"$a \$ b$"), [t(r"$a \$ b$", Math)]);
+        assert_eq!(body(r"costs \$5"), [t(r"\$", Command)]);
+        // A comment ends the math on that line.
+        assert_eq!(body("$a % b$"), [t("$a ", Math), t("% b$", Comment)]);
+    }
+
+    #[test]
+    fn an_unclosed_dollar_is_math_to_the_end_of_its_line_only() {
+        assert_eq!(toks("a $x + y", TexCont::None), (vec![t("$x + y", Math)], TexCont::None));
+        assert_eq!(toks(r"\(x", TexCont::None), (vec![t(r"\(x", Math)], TexCont::None));
+    }
+
+    #[test]
+    fn display_dollars_across_lines() {
+        assert_eq!(toks("$$", TexCont::None), (vec![t("$$", Math)], TexCont::DisplayDollars));
+        assert_eq!(toks(r"x = \frac{a}{b} $", TexCont::DisplayDollars), (vec![t(r"x = \frac{a}{b} $", Math)], TexCont::DisplayDollars));
+        assert_eq!(toks(r"\$$ y", TexCont::DisplayDollars), (vec![t(r"\$$ y", Math)], TexCont::DisplayDollars));
+        assert_eq!(toks("$$ then {t}", TexCont::DisplayDollars), (vec![t("$$", Math), t("{", Punct), t("}", Punct)], TexCont::None));
+        assert_eq!(toks("$$x$$ y", TexCont::None), (vec![t("$$x$$", Math)], TexCont::None));
+        // A comment inside display math is a comment, and the math goes on.
+        assert_eq!(toks("a % $$", TexCont::DisplayDollars), (vec![t("a ", Math), t("% $$", Comment)], TexCont::DisplayDollars));
+    }
+
+    #[test]
+    fn display_brackets_across_lines() {
+        assert_eq!(toks(r"see \[ x", TexCont::None), (vec![t(r"\[ x", Math)], TexCont::DisplayBracket));
+        // `$$` does not close `\[`.
+        assert_eq!(toks("y $$", TexCont::DisplayBracket), (vec![t("y $$", Math)], TexCont::DisplayBracket));
+        assert_eq!(toks(r"z \] after \x", TexCont::DisplayBracket), (vec![t(r"z \]", Math), t(r"\x", Command)], TexCont::None));
+        assert_eq!(body(r"\[x\]"), [t(r"\[x\]", Math)]);
+    }
+
+    #[test]
+    fn math_environments() {
+        let (toks1, next) = toks(r"\begin{align*}", TexCont::None);
+        assert_eq!(toks1, [t(r"\begin{align*}", Math)]);
+        let k = MATH_ENVS.iter().position(|e| *e == "align*").unwrap() as u8;
+        assert_eq!(next, TexCont::MathEnv(k));
+        assert_eq!(toks(r"a &= b \\", next), (vec![t(r"a &= b \\", Math)], next));
+        // Only its own `\end` closes it.
+        assert_eq!(toks(r"\begin{aligned} \end{aligned} \end{align}", next).1, next);
+        assert_eq!(toks(r"\end{align*} text", next), (vec![t(r"\end{align*}", Math)], TexCont::None));
+        assert_eq!(body(r"\begin{equation}E=mc^2\end{equation}."), [t(r"\begin{equation}E=mc^2\end{equation}", Math)]);
+        // Not a math environment: an ordinary one.
+        assert_eq!(body(r"\begin{alignx}")[2], t("alignx", EnvName));
+    }
+
+    #[test]
+    fn a_verbatim_body_is_left_alone_until_its_own_end() {
+        let k = TexCont::Verbatim(0);
+        assert_eq!(
+            toks(r"\begin{verbatim}", TexCont::None),
+            (vec![t(r"\begin", Command), t("{", Punct), t("verbatim", EnvName), t("}", Punct)], k)
+        );
+        assert_eq!(toks(r"body % $x$ \cmd {", k), (vec![t(r"body % $x$ \cmd {", Verbatim)], k));
+        assert_eq!(toks(r"\end{lstlisting} \end{verbatim*}", k).1, k);
+        assert_eq!(toks("", k), (vec![], k));
+        assert_eq!(
+            toks(r"x \end{verbatim} % c", k),
+            (
+                vec![t("x ", Verbatim), t(r"\end", Command), t("{", Punct), t("verbatim", EnvName), t("}", Punct), t("% c", Comment)],
+                TexCont::None
+            )
+        );
+        // The rest of the opener's line is body too, as in Neovim.
+        assert_eq!(toks(r"\begin{verbatim} %same", TexCont::None).0.last(), Some(&t(" %same", Verbatim)));
+        // Opened and closed on one line.
+        assert_eq!(toks(r"\begin{verbatim}$x\end{verbatim}$y$", TexCont::None).0[4..], [
+            t("$x", Verbatim), t(r"\end", Command), t("{", Punct), t("verbatim", EnvName), t("}", Punct), t("$y$", Math)
+        ]);
+    }
+
+    #[test]
+    fn verbatim_kinds() {
+        for (i, env) in VERBATIM_ENVS.iter().enumerate() {
+            let next = toks(&format!(r"\begin{{{env}}}"), TexCont::None).1;
+            assert_eq!(next, TexCont::Verbatim(i as u8), "{env}");
+            assert_eq!(toks(&format!(r"\end{{{env}}}"), next).1, TexCont::None, "{env}");
+        }
+        // A listing's options or a minted language are on the opener line,
+        // read as TeX; the body starts below.
+        let (tokens, next) = toks(r"\begin{minted}{python} % lang", TexCont::None);
+        assert!(matches!(next, TexCont::Verbatim(_)));
+        assert_eq!(tokens.last(), Some(&t("% lang", Comment)));
+        assert_eq!(tokens[4..6], [t("{", Punct), t("}", Punct)]);
+    }
+
+    #[test]
+    fn an_unclosed_verbatim_carries_to_the_end_of_the_file() {
+        let mut cont = TexCont::None;
+        for line in [r"\begin{verbatim}", "a", r"\end{verb}", "$x", r"\section{y}", ""] {
+            cont = next_cont(line, cont);
+            assert_eq!(cont, TexCont::Verbatim(0), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn verb_with_any_delimiter() {
+        assert_eq!(body(r"\verb|x%y| after % c"), [t(r"\verb|x%y|", Verbatim), t("% c", Comment)]);
+        assert_eq!(body(r"\verb+a$b+ z"), [t(r"\verb+a$b+", Verbatim)]);
+        assert_eq!(body(r"\verb*!a b! z"), [t(r"\verb*!a b!", Verbatim)]);
+        // Unclosed: verbatim to the end of the line, nothing carried.
+        assert_eq!(toks(r"\verb|x % y", TexCont::None), (vec![t(r"\verb|x % y", Verbatim)], TexCont::None));
+        // `\verbatim` is another command; `\verb` with no delimiter a command.
+        assert_eq!(body(r"\verbatim x"), [t(r"\verbatim", Command)]);
+        assert_eq!(body(r"\verb"), [t(r"\verb", Command)]);
+    }
+
+    #[test]
+    fn non_ascii_text_counts_in_chars() {
+        let line = "é \\section{ü} ç % ö";
+        let (scanned, _) = scan(line, TexCont::None);
+        let text = |r: &Range<usize>| line.chars().skip(r.start).take(r.len()).collect::<String>();
+        let got: Vec<String> = scanned.tokens.iter().map(|t| text(&t.range)).collect();
+        assert_eq!(got, ["\\section", "{", "}", "% ö"]);
+        assert_eq!(text(&scanned.bold[0]), "ü");
+    }
+
+    #[test]
+    fn spans_cover_the_line_in_the_theme_slots() {
+        let theme = Theme::default();
+        let line = r"\cmd{x} % c $m$";
+        let spans = style_line(line, TexCont::None, &theme);
+        assert_eq!(spans.first().unwrap().range.start, 0);
+        assert_eq!(spans.last().unwrap().range.end, line.chars().count());
+        for w in spans.windows(2) {
+            assert_eq!(w[0].range.end, w[1].range.start);
+        }
+        assert_eq!(spans[0].style.fg, theme.syntax_keyword);
+        assert_eq!(spans[1].style.fg, theme.syntax_punct);
+        assert_eq!(spans.last().unwrap().style.fg, theme.syntax_comment);
+        let verb = style_line(r"\verb|x|", TexCont::None, &theme);
+        assert_eq!((verb[0].style.fg, verb[0].style.bg), (theme.code, theme.code_bg));
+        let math = style_line("$x$", TexCont::None, &theme);
+        assert_eq!((math[0].style.fg, math[0].style.bg), (theme.code, Color::None));
+        let env = style_line(r"\begin{x}", TexCont::None, &theme);
+        assert_eq!(env[2].style.fg, theme.syntax_function);
+        assert!(style_line("", TexCont::None, &theme).is_empty());
+    }
+
+    /// The classifier's shortcut and the full scan agree on the state.
+    #[test]
+    fn next_cont_matches_scan() {
+        let lines = ["plain", r"\[", "$$", r"\begin{verbatim}", r"\end{verbatim}", r"\]", "% $$", r"\begin{align}", r"\end{align}", ""];
+        let conts = [TexCont::None, TexCont::DisplayDollars, TexCont::DisplayBracket, TexCont::MathEnv(2), TexCont::Verbatim(3)];
+        for line in lines {
+            for cont in conts {
+                assert_eq!(next_cont(line, cont), scan(line, cont).1, "{line:?} in {cont:?}");
+            }
+        }
+    }
+
+    /// Arbitrary bytes never panic, and tokens stay in order and in bounds.
+    #[test]
+    fn never_panics_and_tokens_are_ordered() {
+        let pool = ["\\", "%", "{", "}", "$", "$$", "[", "]", "\\[", "\\]", "\\(", "\\)", "\\verb", "|", "é", "a", " ",
+            "\\begin{verbatim}", "\\end{verbatim}", "\\begin{align*}", "\\end{align*}", "\\section", "*", "\\begin", "{x"];
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let conts = [TexCont::None, TexCont::DisplayDollars, TexCont::DisplayBracket, TexCont::MathEnv(3), TexCont::Verbatim(0)];
+        for _ in 0..4000 {
+            let k = (next() % 10) as usize;
+            let line: String = (0..k).map(|_| pool[(next() % pool.len() as u64) as usize]).collect();
+            let cont = conts[(next() % conts.len() as u64) as usize];
+            let (scanned, leaving) = scan(&line, cont);
+            assert_eq!(leaving, next_cont(&line, cont), "{line:?}");
+            let len = line.chars().count();
+            let mut at = 0;
+            for tok in &scanned.tokens {
+                assert!(tok.range.start >= at && tok.range.end <= len && !tok.range.is_empty(), "{line:?}: {scanned:?}");
+                at = tok.range.end;
+            }
+            for b in &scanned.bold {
+                assert!(b.end <= len, "{line:?}");
+            }
+            let spans = style_line(&line, cont, &Theme::default());
+            assert_eq!(spans.last().map_or(0, |s| s.range.end), len);
+        }
     }
 }
