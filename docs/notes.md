@@ -112,7 +112,9 @@ See [Reading](reading.md#print-a-note).
   gets its box and caption in every terminal, never its pixels.
 - A picture cut off by the top or bottom of the screen shows the part that is
   on screen with the kitty protocol. With the iTerm2 protocol, its box shows
-  an outline and its caption until the whole picture is on screen again.
+  an outline and its caption until the whole picture is on screen again,
+  with "shown once it is all on screen" in the middle, or "too tall to show
+  on this screen" when the text area is shorter than the picture.
 - A cycle of embeds is a hard error naming the loop, and an unresolved link
   leaves a visible placeholder rather than a silent hole in your export.
 - After the `|`, a size (`![[barn.png|200]]` or `|200x100`) is ignored, not

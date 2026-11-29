@@ -614,6 +614,10 @@ struct BoxRow {
     /// The caption to write in this row, when the picture is cut off where
     /// this terminal can't show part of it and this is its first row on screen.
     label: Option<String>,
+    /// In such a box, the row in the middle of the part on screen says why it
+    /// is empty, so the outline reads as a placeholder rather than as a
+    /// picture that failed to load: the longest of these that fits.
+    hint: Option<[&'static str; 2]>,
 }
 
 /// Place a picture on its first visible row, accounting for rows clipped
@@ -667,6 +671,15 @@ fn picture_row(
     // `Some` turns the outline on for every row of the box; the caption itself
     // goes on its first row on screen.
     let label = outlined.then(|| if lead { caption.to_string() } else { String::new() });
+    // Not on the caption's row, and not on an edge, which is a rule.
+    let mid = skip + shown / 2;
+    let hint = (outlined && at == mid && at != skip && at > 0 && at < rows - 1).then(|| {
+        if rows > i32::from(view.1) - i32::from(view.0) {
+            ["too tall to show on this screen", "too tall to show"]
+        } else {
+            ["shown once it is all on screen", "shown when whole"]
+        }
+    });
     let edge = if at == 0 {
         Edge::Top
     } else if at == rows - 1 {
@@ -674,7 +687,21 @@ fn picture_row(
     } else {
         Edge::Middle
     };
-    BoxRow { cols: pic.cols, edge, label }
+    BoxRow { cols: pic.cols, edge, label, hint }
+}
+
+/// A middle row of a picture's outline, `w` cells wide, with the longest of
+/// `texts` that fits centred in it, or none.
+fn hint_row(w: usize, texts: [&str; 2]) -> String {
+    let inner = w.saturating_sub(2);
+    match texts.into_iter().find(|t| display_width(t) as usize + 2 <= inner) {
+        Some(t) => {
+            let left = (inner - display_width(t) as usize) / 2;
+            let right = inner - left - display_width(t) as usize;
+            format!("\u{2502}{}{t}{}\u{2502}", " ".repeat(left), " ".repeat(right))
+        }
+        None => outline_row(w, Edge::Middle, None),
+    }
 }
 
 /// One row of a picture's outline, `w` cells wide, with `label` written in it
@@ -718,7 +745,11 @@ fn picture_spans(
     } else {
         let dim = ThemeStyle::fg(app.theme.text_dim).to_ratatui();
         let width = row.cols.min(rect.width).max(2) as usize;
-        vec![Span::styled(outline_row(width, row.edge, row.label.as_deref()), dim)]
+        let text = match row.hint {
+            Some(texts) => hint_row(width, texts),
+            None => outline_row(width, row.edge, row.label.as_deref()),
+        };
+        vec![Span::styled(text, dim)]
     }
 }
 
@@ -3063,6 +3094,91 @@ mod tests {
         assert!(first.contains('\u{256d}'), "the box's top edge: {first:?}");
         assert!(row_text(&buf, p.y + 1).contains('\u{2502}'), "its sides below");
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// The rows of the box a placement covers on screen.
+    fn box_rows(buf: &ratatui::buffer::Buffer, p: &crate::render::Placement) -> Vec<String> {
+        (p.y..p.y + p.shown).map(|y| row_text(buf, y)).collect()
+    }
+
+    /// A picture coming into view from the bottom or the top is empty under
+    /// iTerm2 until all of it is on screen. Its box says so in the middle of
+    /// the part that shows, once, so the outline reads as a placeholder
+    /// rather than as a broken picture. Under kitty the part that shows is
+    /// drawn, and there is nothing to explain.
+    #[test]
+    fn a_cut_off_picture_says_why_it_is_empty() {
+        const HINT: &str = "shown once it is all on screen";
+        for (proto, outlined) in [(crate::image::Protocol::Iterm2, true), (crate::image::Protocol::Kitty, false)] {
+            for from_top in [false, true] {
+                let (d, mut app) = if from_top { picture_note(0, 14, proto) } else { picture_note(15, 2, proto) };
+                if from_top {
+                    app.buffer.cursor = Cursor::new(14, 0);
+                    app.active = crate::render::conceal::ActiveSet::none();
+                }
+                // Tall enough for the whole 20-row box once it is scrolled in.
+                let buf = render_to(&app, 80, 30);
+                let p = placed(&app)[0];
+                let what = format!("{proto:?}, from the top {from_top}: {p:?}");
+                assert!(!p.whole() && p.shown >= 3, "{what}");
+                assert_eq!(p.skip > 0, from_top, "{what}");
+                let rows = box_rows(&buf, &p);
+                let hinted: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].contains(HINT)).collect();
+                if outlined {
+                    assert_eq!(hinted, [usize::from(p.shown / 2)], "{what}\n{}", rows.join("\n"));
+                    assert!(rows[0].contains("photo.png"), "the caption stays on the first row: {what}");
+                    // Centred between the box's sides.
+                    let row: Vec<char> = rows[hinted[0]].chars().collect();
+                    let l = row.iter().position(|&c| c == '\u{2502}').unwrap();
+                    let r = row.iter().rposition(|&c| c == '\u{2502}').unwrap();
+                    let inner: String = row[l + 1..r].iter().collect();
+                    let pad = inner.len() - inner.trim_start().len();
+                    let tail = inner.len() - inner.trim_end().len();
+                    assert!(pad.abs_diff(tail) <= 1, "{inner:?}");
+                    assert_eq!(r - l - 1, usize::from(p.cols) - 2, "the box keeps its width");
+                } else {
+                    assert!(hinted.is_empty() && !rows.join("").contains('\u{2502}'), "{what}");
+                }
+                if outlined && !from_top {
+                    // On a screen it can never be all on, it says that instead.
+                    let buf = render_to(&app, 80, 24);
+                    let p = placed(&app).pop().unwrap();
+                    let rows = box_rows(&buf, &p).join("\n");
+                    assert!(!rows.contains(HINT) && rows.contains("too tall to show on this screen"), "{what}\n{rows}");
+                }
+                std::fs::remove_dir_all(&d).ok();
+            }
+        }
+    }
+
+    /// One that can never be all on screen says that instead, and a box too
+    /// narrow for either line falls back to a shorter one, then to none.
+    #[test]
+    fn a_picture_too_tall_for_the_screen_says_so() {
+        use crate::transclude::preview::Picture;
+        let picture = Picture { cols: 30, rows: 20, payload: [1].into(), id: 9 };
+        let mut app = app_with("x\n");
+        app.image_protocol = crate::image::Protocol::Iterm2;
+        // Text area rows 1..9, the box's row 5 on row 1: rows 5..13 show,
+        // and the middle one is row 9, drawn on row 5.
+        let rect = Rect { x: 4, y: 5, width: 60, height: 1 };
+        let row = picture_row(&app, &picture, 3, 0, 9, rect, (1, 9), 80, "tall.png");
+        let texts = row.hint.expect("the middle row explains");
+        assert_eq!(texts[0], "too tall to show on this screen");
+        assert_eq!(hint_row(30, texts), format!("\u{2502}{}too tall to show{}\u{2502}", " ".repeat(6), " ".repeat(6)));
+        assert_eq!(hint_row(40, texts), format!("\u{2502}   {}    \u{2502}", texts[0]));
+        assert_eq!(hint_row(12, texts), outline_row(12, Edge::Middle, None), "nothing that fits: just the sides");
+        for at in [5, 8, 10, 12] {
+            let row = picture_row(&app, &picture, 3, 0, at, Rect { y: 1 + at as u16 - 5, ..rect }, (1, 9), 80, "tall.png");
+            assert!(row.hint.is_none(), "only the middle row: {at}");
+        }
+        // A short picture cut off at the bottom has room to show once scrolled.
+        let short = Picture { rows: 6, ..picture.clone() };
+        let row = picture_row(&app, &short, 3, 0, 2, Rect { y: 7, ..rect }, (1, 10), 80, "short.png");
+        assert_eq!(row.hint.map(|t| t[0]), Some("shown once it is all on screen"));
+        // Kitty draws the part on screen: no hint.
+        app.image_protocol = crate::image::Protocol::Kitty;
+        assert!(picture_row(&app, &picture, 3, 0, 9, rect, (1, 9), 80, "tall.png").hint.is_none());
     }
 
     /// A picture wholly on screen is drawn as before: blank cells under a
