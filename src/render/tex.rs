@@ -12,7 +12,7 @@
 //! | `{` `}` `[` `]` `&` `~` | `syntax_punct` |
 //! | `%` to the end of the line, not `\%` | `syntax_comment` |
 //! | math: `$…$`, `$$…$$`, `\(…\)`, `\[…\]`, math environments | `code` |
-//! | verbatim: `verbatim`, `verbatim*`, `lstlisting`, `minted`, `comment` environments, `\verb|…|` | `code` on `code_bg` |
+//! | verbatim: `verbatim`, `verbatim*`, `lstlisting`, `minted`, `comment` environments, `\verb\|…\|` | `code` on `code_bg` |
 //! | the brace argument of `\section` and its kin | bold, on top of the above |
 //!
 //! What crosses a line is [`TexCont`]: an open display math region, math
