@@ -43,10 +43,12 @@ shoin --config "${XDG_CONFIG_HOME:-$HOME/.config}/shoin" -R examples/mermaid/REA
 ```
 
 In the editor, moving the cursor into a fence reveals its entire source.
-With concealment off, or when a diagram cannot render or fit, Shoin shows the
-fenced source. If Shoin cannot find the configured executable, it shows an
-installation hint at the fence. Styled `--render` output waits briefly for
-previews. Redirected plain output uses the Mermaid source.
+A Visual selection that touches the fence, a search that lands in the fence
+or a substitution confirmation that touches it also reveals the source.
+Turning concealment off shows the source as well. When a diagram fails, times
+out or cannot fit, a status row at the fence explains why. A missing
+executable shows an installation hint. Styled `--render` output waits briefly
+for previews. Redirected plain output uses the Mermaid source.
 
 At most 32 diagrams render at once, and split panes share that limit: each
 pane gets an equal part of it (16 each with two panes), counted from the top
@@ -54,7 +56,6 @@ of the pane. Fences past a pane's part show their source until scrolling
 brings them nearer its top. In read-only mode, a search that lands inside a
 diagram shows its source with the match highlighted. Scrolling away, or Esc,
 shows the diagram again.
-
 
 ## Show diagrams as images
 
@@ -94,8 +95,5 @@ terminal graphics support.
 - Shoin checks PNG chunk types, CRCs, and size limits. The configured renderer
   can still produce corrupt compressed pixels with matching CRCs. Browsers,
   terminals, and PDF engines decode the pixels.
-- Supporting SVG would require validating the XML, CSS, and resource
-  references before embedding renderer output.
-- The Phase 0 comparison with mermaid-ascii and mmdc remains open.
-  The [stress fixtures](../examples/mermaid/stress.md) cover a cyclic branch,
+- The [stress fixtures](../examples/mermaid/stress.md) cover a cyclic branch,
   a long Unicode label, and nested sequence frames.

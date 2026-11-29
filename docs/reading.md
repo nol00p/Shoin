@@ -45,8 +45,8 @@ it, it opens in the editor:
 
 ```sh
 cat notes.md | shoin -p
-curl -s https://example.com/README.md | shoin -p
-git show HEAD:notes.md | shoin
+curl -fsSL https://raw.githubusercontent.com/nol00p/Shoin/main/README.md | shoin -p
+git show HEAD:examples/formatting.md | shoin
 shoin - < notes.md
 ```
 
@@ -73,6 +73,7 @@ cursor's too, and there's no caret. The keys scroll the page, as in `less`:
 | `Ctrl-d` `Ctrl-u` | half a page down / up |
 | `Ctrl-f` `Ctrl-b` | a page down / up |
 | `gg` `G` | top / bottom |
+| `:42` `:$` | scroll to line 42 / the bottom of the document |
 | `/` `?` `n` `N` | search |
 | `q` | quit |
 | `i` | switch to editing |
@@ -97,7 +98,9 @@ action, so it can be rebound.
   error, never converted.
 - Read-only mode scrolls by screen rows, as `less` does. A wrapped line,
   an embed or a laid-out math block taller than the window is scrolled
-  through a row at a time, and on to the lines below it.
+  through a row at a time, and on to the lines below it. A line jump opens
+  a fold it lands in. A search hit inside a Mermaid diagram reveals the
+  fence with the match highlighted until you move the view or press `Esc`.
 - `-R` applies to every buffer opened after it too, by `:e`, `gf` or the
   file tree, until `:view`, `<leader>v` or `i` turns it off.
 - In read-only mode `q` acts like `:q`: it closes the page, and refuses if

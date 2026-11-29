@@ -10,7 +10,8 @@ feature does; the edge cases are under **Details** at the end.
 - [Math](math.md) — inline `$…$` as Unicode, `$$` blocks laid out over several rows
 - [Mermaid](mermaid.md) — terminal previews and static HTML/PDF export with Merman
 - [Editing](editing.md) — motions, operators, text objects, lists, registers, Insert mode,
-  [folding](editing.md#folding), [the `:` command line](editing.md#the-command-line)
+  [search and replace](editing.md#search-and-replace), [folding](editing.md#folding),
+  [the `:` command line](editing.md#the-command-line)
 - [Clipboard](clipboard.md) — the system clipboard, over SSH too, and pasting
 - [Writing](writing.md) — writer verbs, focus, typewriter, zen, line numbers
 - [Panels](panels.md) — file tree, fuzzy finder, buffers, splits
@@ -24,6 +25,7 @@ feature does; the edge cases are under **Details** at the end.
 
 - [Keys](reference/keys.md) — every key, by mode
 - [Commands](reference/commands.md) — every `:` command
+- [Configuration defaults](reference/config.md) — the shipped settings
 - [Command line](reference/cli.md) — `shoin`'s flags
 
 **Background**

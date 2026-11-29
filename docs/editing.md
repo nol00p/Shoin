@@ -146,9 +146,9 @@ too. The [command reference](reference/commands.md#lines) has the rest.
 item is empty. On a list item's line, `Tab` nests the item under the one above
 and `Shift-Tab` brings it back out, sub-items included, the same as `>al` and
 `<al`; anywhere else `Tab` types spaces to the next tab stop, or a tab with
-`expand_tab = false`. `list_tab = false` in `[editor]` makes `Tab` a tab on
-list items too. `Backspace` with only spaces or tabs before the cursor goes
-back to the tab stop before it. A terminal paste goes in exactly as copied: no
+`expand_tab = false`. Set `list_tab = false` in `[editor]` to use this
+insertion behavior on list items too. `Backspace` with only spaces or tabs
+before the cursor goes back to the previous tab stop. A terminal paste goes in exactly as copied: no
 auto-indent, no list continuation, and a `jk` in the pasted text stays text.
 
 ## Folding
@@ -193,6 +193,8 @@ middle or the bottom of the pane. The cursor stays where it is.
   until `\E` or `\e`. Use `\&` and `\~` for literals, `\\` for a backslash,
   `\r` for a line break, and `\n` for NUL. Replacement expressions are
   unsupported.
+- Put `&` first in the flags to reuse the previous flags, as in
+  `:s/old/new/&`.
 - A separator inside `[...]` belongs to the pattern, so `:s/[/]/-/g`
   replaces slashes. Highlighting stops on a line after 50 ms and keeps the
   matches found by then, so a slow pattern on a very long line cannot freeze
@@ -323,9 +325,8 @@ middle or the bottom of the pane. The cursor stays where it is.
   the start of the line, as Neovim's `tabstop`: `a\tb` and `abc\tb` both
   put the `b` at cell 4 at the default, and `abcd\tb` at cell 8. Code blocks
   count the same way. Wrapping, the caret, a click, a selection, `j` `k`
-  and the line jumps all count it so. The caret on a tab sits on its first
-  cell, and a click on any of its cells lands on it. A tab-indented item
-  draws as deep as it nests, with its indent guides on the tab's cells, as
+  and the line jumps all count it so. A click on any of a tab’s cells
+  lands on the tab. A tab-indented item draws as deep as it nests, with its indent guides on the tab's cells, as
   a space-indented one does. A mixed indent nests by the count above but
   draws to the stop: ` \t- b` is 5 columns in for the list commands, and
   its bullet is drawn at cell 4.
@@ -364,24 +365,38 @@ middle or the bottom of the pane. The cursor stays where it is.
   lists each one.
 - `f`, `t`, `F` and `T` take `Tab` and find a tab. `r` then `Tab` replaces
   with a tab, or with `expand_tab` on, with spaces up to the next tab stop,
-  as Vim does. `r` then `Enter` splits the line, the new line taking the
+  as Vim does. A letter and its combining accents count as one character
+  for `r`. `r` then `Enter` splits the line, the new line taking the
   indent before the cursor when `auto_indent` is on.
 - A count larger than what is left changes nothing, as in Vim: `5rx` with
   fewer than five characters to the line's end, or `2dd`, `2yy`, `2>>`,
-  `2g~~` or `3J` on the last line. Higher up, `5dd` with two lines left
+  `2cc`, `2<<`, `2guu`, `2gUU`, `2g~~`, `2Y` or `3J` on the last line. Higher up, `5dd` with two lines left
   deletes them both.
+- A linewise yank or case change lands on the first line of its range.
+  Upward yanks such as `yk`, `ygg` and `Vky` keep the goal column where
+  the destination line allows. Without a count, `guu` and `gUU` usually land
+  on the first non-blank and can stay where they are if already before it.
+  With a count they can keep the original column. `Vgu` and `VU` land at
+  the start of the line unless the cursor is above the selection’s anchor.
+  Undo and redo of a case change return to where the change landed.
 - In a file with no final newline, a new empty last line (`o` then `Esc`,
   `A` `Enter` `Esc`, `p`, `:t $`, a change ending in `Enter`) stays a line
   with the cursor on it, and saving writes it, as in Vim. In Insert, `End`
   keeps to the end of each line `Up` and `Down` reach, as `$` does.
+  Insert `Right` and `Delete` stop at the end of the last line.
+- `d$`, `y$` and `c$` act on the last character even when the cursor is
+  already there. `c$`, `C`, `cl`, `ch`, `c0`, `c^` and `ciw` enter Insert
+  on an empty line. `ch`, `c0` and `c^` enter Insert even if the motion
+  cannot move. `2C` and `2D` work like `c2$` and `d2$`.
 - The indent `Enter` or `cc` lays down goes again when nothing is typed
   after it before `Esc`, `Ctrl-c`, another `Enter` or a move to another
   line, as Vim's `autoindent`. Anything typed keeps it, a space too, and so
   does `Home`, `End` or a move along the line.
 - An edit that changes nothing is still a step for `u`, as in Vim: `gUU` on
   a line already in capitals, `~` on a digit, `x` on an empty line. `u`
-  brings the cursor back to it, and the file is not marked modified; `>>`
-  on an empty line and `r` with the same character do mark it.
+  and `Ctrl-r` bring the cursor back to it without marking the file
+  modified. `>>` on an empty line and `r` with the same character mark it
+  modified.
 - The escape alias is `input.escape_alias` (default `jk`); set it to `""` to
   turn it off.
 - With the mouse on, a drag selects text the way `mouse=a` does in Vim, and

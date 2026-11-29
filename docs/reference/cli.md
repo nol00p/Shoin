@@ -35,7 +35,7 @@ the terminal's width, and prints all of it. Front matter is left out, every
 `![[embed]]` is expanded in full, and pictures are drawn in a terminal that
 can show them (the same detection as the editor's). When stdout isn't a
 terminal, or `NO_COLOR` is set, it prints plain text instead, the same as
-`--export FILE --format txt --stdout`.
+`--export FILE --format txt --stdout`. Styled output leaves out the hint bar.
 
 `--pager` hands a page taller than the terminal to `$PAGER` (run through
 `sh`, so flags work), or `less -R` when it's unset, and sets `LESS=R` if
@@ -47,8 +47,8 @@ boxes as outlines. Output that fits on screen is printed as usual.
 `FILE` can be `-`, and with text piped in it can be left out:
 
 ```sh
-curl -s https://example.com/README.md | shoin -p    # print it
-git show HEAD:notes.md | shoin                      # open it in the editor
+curl -fsSL https://raw.githubusercontent.com/nol00p/Shoin/main/README.md | shoin -p    # print it
+git show HEAD:examples/formatting.md | shoin                      # open it in the editor
 ```
 
 Piped text opens as an unnamed buffer, so `:w name.md` saves it and `:q`
@@ -75,8 +75,14 @@ With `--init-config`, `--config` sets the destination. The default is
 
 Without `--out` or `--stdout`, `--export` writes `<name>.<format>` beside
 the file, or `<name>-export.<format>` when that is the file itself: Markdown
-from `notes.md` goes to `notes-export.md`. With no `FILE` and nothing piped in, Shoin opens a blank page with
-the splash screen.
+from `notes.md` goes to `notes-export.md`.
+
+`--out` accepts character devices, named pipes and descriptors for all formats,
+including PDF. Use `--out /dev/stdout` to pipe a PDF. A named pipe needs
+a reader already waiting. Config warnings from `--export` go to stderr.
+
+With no `FILE` and nothing piped in, Shoin opens a blank page with the
+splash screen.
 `SHOIN_CONFIG` names a config like `--config` does, and
 `SHOIN_IMAGE_PROTOCOL=kitty|iterm|none` overrides image detection. See
 [Configuration](../configuration.md#where-config-is-found) and

@@ -41,7 +41,7 @@ acts on whole lines.
 | `D` `C` | delete / change to the end of the line |
 | `Y` | yank whole lines, like `yy` |
 | `x` `X` | delete the character under / before the cursor |
-| `r` | replace the character under the cursor with the next character you type; `Tab` is a tab, `Enter` splits the line |
+| `r` | replace the character under the cursor with the next character you type; `Tab` inserts a tab or spaces to the next stop, `Enter` splits the line |
 | `~` | toggle case |
 | `J` | join with the next line |
 | `p` `P` | paste after / before |
@@ -119,7 +119,7 @@ and `list_indent` and `list_outdent` (Insert) — see
 | `v` `V` | start a charwise / linewise selection |
 | `u` `Ctrl-r` | undo / redo |
 | `.` | repeat the last change |
-| `&` `g&` | repeat the last substitution on this line / throughout the document with its flags |
+| `&` `g&` | repeat on this line without flags / apply the last replacement and flags to the last search pattern throughout the document |
 | `Esc` | cancel a count, operator or most pending sequences |
 
 ## Insert mode
@@ -132,8 +132,8 @@ Enter Insert with `i`, `a`, `I`, `A`, `o` or `O` from
 | `Esc` `Ctrl-c` `jk` | leave Insert (`jk` is `input.escape_alias`) |
 | `Ctrl-s` | save, and keep typing |
 | `Enter` | continue a list marker or quote; on an empty item, end the list |
-| `Tab` `Shift-Tab` | on a list item's line, indent / outdent the item with its sub-items (`editor.list_tab`); elsewhere `Tab` types spaces or a tab, depending on `editor.expand_tab` |
-| `Backspace` `Delete` | delete before / under the cursor |
+| `Tab` `Shift-Tab` | on a list item's line, indent / outdent the item with its sub-items (`editor.list_tab`); elsewhere `Tab` types spaces to the next tab stop or a tab, depending on `editor.expand_tab` |
+| `Backspace` `Delete` | delete before / under the cursor. In the indent, `Backspace` goes to the previous tab stop |
 | `Left` `Right` `Up` `Down` | move the cursor |
 | `Home` `End` | start / end of line |
 | `PageUp` `PageDown` | move half a page up / down |
@@ -153,7 +153,7 @@ Enter Insert with `i`, `a`, `I`, `A`, `o` or `O` from
 | `p` `P` | replace the selection with the register; `p` puts what it replaced in the register, `P` keeps the register |
 | `~` `r` | toggle the case / replace every selected character with the next character you type |
 | `J` | join the selected lines |
-| `g&` | repeat the last substitution with its flags on the selected lines |
+| `g&` | repeat the last substitution with its flags and the last search pattern on the selected lines |
 | `D` `X` `Y` | delete / delete / yank the selected lines |
 | `C` `S` `R` | change the selected lines |
 | `I` `A` | insert before / append after the selection |
@@ -219,6 +219,7 @@ See [Reading](../reading.md#read-only).
 | `Ctrl-d` `Ctrl-u` | half a page down / up |
 | `Ctrl-f` `Ctrl-b` | a page down / up |
 | `gg` `G` | top / bottom |
+| `:42` `:$` | scroll to line 42 / the bottom of the document |
 | `/` `?` `n` `N` | search |
 | `q` | close the buffer. Quit if it is the last one |
 | `i` | switch to editing on entry to read-only or after a refused edit |
@@ -473,7 +474,10 @@ In Normal mode on the word under the cursor, in Visual on the selection.
 - `gg`, `G`, `H`, `M`, `L`, `Ctrl-d`, `Ctrl-u`, `Ctrl-f` and `Ctrl-b` keep
   the cursor's column, as `j` and `k` do: on a shorter line it stops at the
   end, and a longer line gets the column back. `dd`, `>>` and `<<` leave
-  the cursor in that column too. This is Neovim's default.
+  the cursor in that column too. Normal mode remembers the last cell of a
+  tab and lands on a combining accent’s base character. After `$`, vertical
+  motions such as `j`, `k` and `G` follow the end of each line. At a wrap,
+  the caret on the first character of a new row is drawn on that row.
 - `zt` and `zb` leave `editor.scroll_off` lines at the edge when there is
   room. `zt`, `zz` and `zb` have no effect in typewriter or read-only mode.
 - Normal and Visual share motions and prefixes except where a Visual entry

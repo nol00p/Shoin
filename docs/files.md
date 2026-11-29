@@ -116,12 +116,13 @@ version and then the file's, in the order shown on screen.
   buffer. Renaming or moving it in the tree takes the buffer along.
 - `:w other.md` writes a copy and keeps you on this file, as in Vim: the next
   `:w` still saves here. `:saveas other.md` moves the buffer to the new file,
-  and its styling follows the new extension. Neither overwrites an existing
-  file without `!`.
+  and its styling follows the new extension. A hard link or symlink to the
+  current file counts as that same file for either command. Overwriting
+  another existing file requires `!`.
 - A typed path starting with `~/` is in your home folder, in `:e`, `:w`,
   `:saveas`, `:export` and the tree's create and move prompts.
 - `:wq other.md` saves the buffer as `other.md` and quits, like `:saveas`.
-- Text piped in (`git show HEAD:notes.md | shoin`) opens with no filename
+- Text piped in (`git show HEAD:examples/formatting.md | shoin`) opens with no filename
   until `:w name.md` gives it one. See [Reading](reading.md#from-a-pipe).
 - A buffer with no filename yet is skipped by autosave, and the autosave clock
   restarts on every write.
@@ -163,7 +164,10 @@ version and then the file's, in the order shown on screen.
 - The last newline is the file's alone, as Vim's `eol` and `fixeol`: a save
   never changes the buffer's lines for it. An empty last line you made in
   a file without a final newline stays a line after `:w`, and `Aq` on it
-  then writes `q` as the last line.
+  then writes `q` as the last line. With `preserve`, a line typed after
+  opening an empty file gets a final newline.
+- `:revert!` clears the modified mark even when only the final newline
+  or line ending changed on disk.
 - A recovery file is written on a crash, `SIGTERM` or `SIGHUP` only. A
   normal quit, `:q!` included, writes none. A buffer with no filename, or one
   whose folder refuses the write, goes to
