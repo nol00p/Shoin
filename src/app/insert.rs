@@ -501,6 +501,13 @@ impl App {
                 if window {
                     self.window_key_in_insert(key);
                 }
+                // `App::run` refuses these in `.tex`; a binding typed in
+                // Insert skips `run`, so it asks here too.
+                if let Some(what) = action.markdown_only() {
+                    if self.refuse_in_tex(what) {
+                        return;
+                    }
+                }
                 self.apply_action(action);
                 if window && self.mode != Mode::Insert {
                     self.end_recording();

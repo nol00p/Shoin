@@ -402,3 +402,27 @@ fn export_refuses_named_pipes_and_directories() {
     }
     assert!(fs::metadata(&fifo).is_ok());
 }
+
+/// A `.tex` file is not Markdown: `--export` refuses it and writes nothing,
+/// and a plain `-p` prints it as it is, where the Markdown renderer would
+/// strip `**`, `#` and `$$`.
+#[test]
+fn tex_is_not_exported_and_prints_raw() {
+    let vault = Vault::new("tex");
+    let body = "\\section{A}\n# not a heading\n**x** $$a$$ % c\n";
+    fs::write(vault.0.join("p.TEX"), body).unwrap();
+    for format in ["md", "txt", "html"] {
+        let out = vault.command().args(["--export", "p.TEX", "--format", format, "--stdout"]).output().unwrap();
+        assert!(!out.status.success(), "{format}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("not available for .tex files"), "{out:?}");
+        assert!(out.stdout.is_empty());
+    }
+    let out = vault.command().args(["--export", "p.TEX", "--format", "html"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(!vault.0.join("p.html").exists(), "nothing written");
+
+    // Not a terminal, so the plain path.
+    let out = vault.command().args(["-p", "p.TEX"]).stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), body);
+}

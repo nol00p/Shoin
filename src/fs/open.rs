@@ -77,8 +77,9 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
     }
 }
 
-/// `.md`/`.markdown` → full Markdown; configured plain-text extensions →
-/// reduced ruleset; anything else → no styling.
+/// `.md`/`.markdown` → full Markdown; `.tex` → TeX; configured plain-text
+/// extensions → reduced ruleset; anything else → no styling. Case-blind
+/// throughout: `NOTES.MD` is Markdown and `Paper.TEX` is TeX.
 pub fn syntax_for(path: &Path, plain_text_exts: &[String]) -> Syntax {
     let ext = path
         .extension()
@@ -87,6 +88,8 @@ pub fn syntax_for(path: &Path, plain_text_exts: &[String]) -> Syntax {
 
     if ext == ".md" || ext == ".markdown" {
         Syntax::Markdown
+    } else if ext == ".tex" {
+        Syntax::Tex
     } else if plain_text_exts.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
         Syntax::PlainProse
     } else {

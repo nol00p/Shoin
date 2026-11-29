@@ -1271,7 +1271,8 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, measure: u
     // a fence or in front matter the brackets are TEXT — someone documenting
     // the embed syntax must see what they wrote, not the file it names. It is
     // the rule `compile::expand` applies to the same construct on export.
-    let embed = if app.embed_mode.is_on() && block.allows_inline() {
+    // Not in TeX, where `![[…]]` means nothing.
+    let embed = if app.embed_mode.is_on() && block.allows_inline() && doc.buffer.syntax != Syntax::Tex {
         crate::transclude::compile::whole_line_embed(&source).map(|link| {
             let from = doc
                 .buffer

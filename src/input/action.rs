@@ -273,6 +273,26 @@ impl Action {
         }
     }
 
+    /// What this is called when a `.tex` buffer refuses it, or `None` when
+    /// it works in any file. These verbs write or read Markdown structure
+    /// (`**`, `- [ ]`, `#`, a table, a list, a `[[link]]`), so in TeX they
+    /// would mangle the source rather than do what they say.
+    pub fn markdown_only(&self) -> Option<&'static str> {
+        Some(match self {
+            Action::ToggleBold => "bold",
+            Action::ToggleItalic => "italic",
+            Action::ToggleHighlight => "highlight",
+            Action::ToggleCode => "inline code",
+            Action::InsertLink => "link",
+            Action::ToggleTask => "task",
+            Action::AlignTable => "table",
+            Action::SetHeading(_) | Action::ClearHeading => "heading",
+            Action::ListItemMove { .. } | Action::ListShift { .. } | Action::FixList => "list",
+            Action::FollowLink => "gf",
+            _ => return None,
+        })
+    }
+
     /// Parse the action name used in `shoin.conf` `[keys.*]` tables.
     pub fn from_config_name(name: &str) -> Option<Action> {
         Some(match name {
