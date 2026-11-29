@@ -119,6 +119,8 @@ version and then the file's, in the order shown on screen.
   and its styling follows the new extension. A hard link or symlink to the
   current file counts as that same file for either command. Overwriting
   another existing file requires `!`.
+- A `.tex` file opens as TeX source: highlighted, with no Markdown preview
+  and no Markdown verbs. See [TeX files](tex.md).
 - A typed path starting with `~/` is in your home folder, in `:e`, `:w`,
   `:saveas`, `:export` and the tree's create and move prompts.
 - `:wq other.md` saves the buffer as `other.md` and quits, like `:saveas`.

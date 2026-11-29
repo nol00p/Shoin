@@ -76,6 +76,38 @@ const DOCS: &[&str] = &[
     "top\n\n$$\n\\begin{bmatrix}\na \\\\\nb \\\\\nc \\\\\nd \\\\\ne \\\\\nf \\\\\ng \\\\\nh \\\\\ni \\\\\nj \\\\\nk \\\\\nl\n\\end{bmatrix}\n$$\nafter one\nwords words words words words words words words words words words words words words words words words words words words words\n\n$$\n\\begin{pmatrix}\n1 \\\\\n2 \\\\\n3 \\\\\n4 \\\\\n5 \\\\\n6\n\\end{pmatrix}\n$$",
 ];
 
+/// TeX documents for [`fuzz_random_tex_sessions`]: a preamble, sectioning,
+/// comments, inline and display math of each kind, verbatim of each kind,
+/// `\verb`, and constructs left open (to the end of the line or the file).
+const TEX_DOCS: &[&str] = &[
+    "\\documentclass{article}\n\\usepackage{amsmath} % maths\n\\begin{document}\n\\section{Intro {x}}\nText with $a^2$ and \\(b\\), 50\\% off % note\n\\[\n x = 1 % c\n\\]\n\\begin{align*}\na &= b \\\\\n\\end{align*}\n\\begin{verbatim}\n% not a comment $x$ \\cmd\n\\end{verbatim}\n\\verb|x%y| and \\verb+$+\n$$\ny\n$$\n\\end{document}\n",
+    "\\begin{verbatim}\nunclosed\n$x$\n",
+    "$$ open\nmore\n\n\\section*[s]{T} % c\n\\begin{lstlisting}[language=C]\nint x; // %\n\\end{lstlisting}\n\\begin{minted}{python}\nx = 1\n\\end{minted}\n\\begin{comment}\nhidden\n\\end{comment}\n$unclosed\n\\verb|open\n\\begin{equation}\nE\n\\end{equation}\n",
+    "",
+    "é \\section{ü} ç % ö\n日本語 $x$ 🙂\n\\begin{verbatim*}\n\t\\x\n\\end{verbatim*}",
+    "\\begin{lstlisting}[escapeinside={$$}{@@}]\nx $ y\n\\end{lstlisting}\n\\[\\hbox{\\verb|%|}\\]\n\\begin {equation}\nE\n\\end {equation}\n\\begin{comment}\nThe marker is \\end{comment}, not this.\n$$\n  \\end{comment}\n\\verb§a%b§ \\emph{n}\n\\section[Short {]} t]{Long}\n",
+];
+
+/// Snippets a TeX session pastes: what opens and closes a region.
+const TEX_PASTES: &[&str] = &[
+    "\\begin{verbatim}\n",
+    "\\end{verbatim}\n",
+    "$$\n",
+    "\\[",
+    "\\]",
+    "\\begin{align*}\n",
+    "\\end{align*}",
+    "% ",
+    "\\verb|",
+    "\\end {equation}",
+    "\\end{comment}\n",
+    "\\verb§",
+    "\\begin{lstlisting}[$$]\n",
+    "\\section{",
+    "{}",
+    "$",
+];
+
 /// Pattern atoms for [`DOCS`].
 const DOC_ATOMS: &[&str] = &[
     "a", "e", "o", " ", ".", r"\n", r"\n", "^", "$", r"\zs", r"\ze", r"\zs", r"[a-z]", r"[^a]", r"[a\n]",
@@ -140,11 +172,26 @@ fn stub_render(body: &str) -> crate::render::mermaid::Preview {
 
 /// One session of `steps` random events from `seed`. Every event is pushed to
 /// `trace` before it runs, so a panic still leaves the full trace behind.
-fn session(seed: u64, steps: usize, mermaid: bool, trace: &mut Vec<String>) -> Result<(), String> {
+///
+/// `tex` runs the session on a TeX buffer, one of [`TEX_DOCS`], typing and
+/// pasting TeX as well. Off, the session is exactly what it was before TeX
+/// existed: no extra draw from the generator.
+fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<String>) -> Result<(), String> {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
     let mut rng = Rng(seed | 1);
-    let mut app = app_with(DOCS[rng.below(DOCS.len())]);
+    let mut app = if tex {
+        // Repeated, mostly: a document over several rope chunks is one the
+        // render cache splices rather than verifying whole, so a line below
+        // an edit keeps its entry unless its state is checked.
+        let doc = TEX_DOCS[rng.below(TEX_DOCS.len())].repeat(1 + rng.below(40));
+        let mut app = app_with(&doc);
+        app.buffer.syntax = crate::text::buffer::Syntax::Tex;
+        app.refresh_blocks();
+        app
+    } else {
+        app_with(DOCS[rng.below(DOCS.len())])
+    };
     // Half the sessions preview Mermaid fences with the stub renderer, and
     // some of those as pictures, on a terminal that takes them.
     if mermaid && rng.below(2) == 0 {
@@ -167,7 +214,7 @@ fn session(seed: u64, steps: usize, mermaid: bool, trace: &mut Vec<String>) -> R
     // `z` is there to fold and scroll: `za` `zc` `zo` `zM` `zR` `zt` `zz`
     // `zb` come up as pairs too.
     let normal = "zazczMzRzoztzzzbhjklwbeWBE0$^GggxXdDcCyYpPuoOiIaAvVJ~.;,nN{}()[]<>\"'`-+*#=|123456789fFtTrzgZ%&_/?hjklhjkldduu";
-    let typed = "abc xyz\t-*#`[]()|$>1.!=~_\\\"jk日🙂";
+    let typed = if tex { "abc xyz\t-*#`[]()|$>1.!=~_\\\"jk日🙂%{}%{}\\\\$$" } else { "abc xyz\t-*#`[]()|$>1.!=~_\\\"jk日🙂" };
     let ex = [
         "sp", "vs", "close", "only", "focus", "focus sentence", "typewriter", "number", "number relative", "align",
         "align justified", "embed", "embed full", "embed rec", "embed short", "view", "zen", "fixlist", "u", "red", "bn",
@@ -222,8 +269,9 @@ fn session(seed: u64, steps: usize, mermaid: bool, trace: &mut Vec<String>) -> R
             let m = if rng.below(3) == 0 { KeyModifiers::ALT } else { KeyModifiers::CONTROL };
             Some(KeyEvent::new(KeyCode::Char(c), m))
         } else if roll < 29 {
-            trace.push("<paste>".into());
-            app.on_paste("pasted **text**\nsecond line\n".into());
+            let pasted = if tex { TEX_PASTES[rng.below(TEX_PASTES.len())] } else { "pasted **text**\nsecond line\n" };
+            trace.push(format!("<paste {pasted:?}>"));
+            app.on_paste(pasted.into());
             app.sync_after_input();
             None
         } else if roll < 34 {
@@ -279,12 +327,32 @@ fn session(seed: u64, steps: usize, mermaid: bool, trace: &mut Vec<String>) -> R
             Some(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
         } else if roll < 39 {
             let files = ["a.md", "b.md", "c.txt", "pic.png", "sub/d.md", "m.md"];
-            let f = files[rng.below(files.len())];
+            // A Markdown session draws from the files it always had. A TeX
+            // one mostly opens (or goes back to) a TeX file, so it spends its
+            // steps in TeX, and sometimes leaves it for a note.
+            let f = if tex && rng.below(4) != 0 { "p.tex" } else { files[rng.below(files.len())] };
             trace.push(format!("<open {f}>"));
             if !overlay {
                 app.open_file(PathBuf::from(f));
                 app.sync_after_input();
             }
+            None
+        } else if tex && rng.below(6) == 0 {
+            // A TeX session pastes what opens and closes regions far more
+            // often than the 2% above: those are the edits that restyle
+            // the lines below them. Half of them go straight into the
+            // buffer at the head of a random line, which no mode, overlay or
+            // read-only view stands in the way of.
+            let pasted = TEX_PASTES[rng.below(TEX_PASTES.len())];
+            if rng.below(2) == 0 {
+                trace.push(format!("<paste {pasted:?}>"));
+                app.on_paste(pasted.into());
+            } else {
+                let line = rng.below(app.buffer.line_count().max(1));
+                trace.push(format!("<insert {pasted:?} at line {line}>"));
+                app.buffer.insert_str(crate::text::cursor::Cursor::new(line, 0), pasted);
+            }
+            app.sync_after_input();
             None
         } else {
             let pool: Vec<char> = if insertish { typed } else { normal }.chars().collect();
@@ -379,6 +447,9 @@ fn session(seed: u64, steps: usize, mermaid: bool, trace: &mut Vec<String>) -> R
             app.needs_redraw = true;
         }
         index_invariant(&app).map_err(|e| format!("step {step}: {e}\ntext: {:?}", text(&app)))?;
+        if app.buffer.syntax == crate::text::buffer::Syntax::Tex {
+            tex_styles_invariant(&app).map_err(|e| format!("step {step}: {e}\ntext: {:?}", text(&app)))?;
+        }
         let _ = app.visible_pictures();
         math_invariants(&app).map_err(|e| format!("step {step}: {e}\ntext: {:?}", text(&app)))?;
     }
@@ -462,6 +533,25 @@ fn index_invariant(app: &App) -> Result<(), String> {
     Ok(())
 }
 
+/// In a TeX buffer, every line the render cache keeps is styled as a fresh
+/// cache styles it: an edit that opens or closes a region restyled every
+/// line below it that it reached.
+fn tex_styles_invariant(app: &App) -> Result<(), String> {
+    let mut cache = app.cache.borrow_mut();
+    let measure = cache.measure();
+    cache.sync(app, measure);
+    let mut fresh = crate::render::cache::RenderCache::default();
+    fresh.sync(app, measure);
+    for line in 0..app.buffer.line_count() {
+        let kept = cache.entry(line).map(|e| &e.styled);
+        let built = fresh.entry(line).map(|e| &e.styled);
+        if kept != built {
+            return Err(format!("line {line} is styled {kept:?} by the kept cache, {built:?} by a fresh one"));
+        }
+    }
+    Ok(())
+}
+
 /// Display math laid out over several rows (#77): the active set never cuts
 /// a closed block (it holds all of it or none), the cursor is never on a
 /// laid-out line, and the row index maps every row to a line, in order, with
@@ -516,7 +606,21 @@ fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
 #[test]
 #[ignore = "changes the working directory and HOME; run alone: cargo test -- --ignored --test-threads=1 fuzz"]
 fn fuzz_random_sessions() {
-    let dir = std::env::temp_dir().join(format!("shoin-fuzz-{}", std::process::id()));
+    random_sessions(false);
+}
+
+/// The same sessions on a TeX buffer: the highlighter's carry, kept by the
+/// block cache, agrees with a rebuild after every step, and the lines the
+/// render cache keeps are styled as a fresh cache styles them.
+#[test]
+#[ignore = "changes the working directory and HOME; run alone: cargo test -- --ignored --test-threads=1 fuzz"]
+fn fuzz_random_tex_sessions() {
+    random_sessions(true);
+}
+
+/// `FUZZ_N` random sessions from `FUZZ_SEED`, on Markdown or (`tex`) TeX.
+fn random_sessions(tex: bool) {
+    let dir = std::env::temp_dir().join(format!("shoin-fuzz-{}-{tex}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("a.md"), "# A\n\n![[b]]\n\n![[pic.png]]\n\n![[b#Two]]\n![[sub/d#^blk]]\n![[a]]\n![[m]]\ntext [[b]] end\n").unwrap();
@@ -527,6 +631,11 @@ fn fuzz_random_sessions() {
     .unwrap();
     std::fs::write(dir.join("b.md"), "---\nt: 1\n---\n# B\n\n![[c.txt]]\n\n## Two\n\n- x\n- y\n\n```\n# not heading\n```\n").unwrap();
     std::fs::write(dir.join("c.txt"), "plain text file\nwith ![[a]] a loop\n").unwrap();
+    // Only for TeX: the finder lists the folder, so a Markdown session sees
+    // the folder it always saw.
+    if tex {
+        std::fs::write(dir.join("p.tex"), TEX_DOCS[0].repeat(20)).unwrap();
+    }
     std::fs::write(dir.join("sub/d.md"), "para one\nline ^blk\n\nother\n").unwrap();
     // A 1x1 PNG header: enough for the probe to size it.
     std::fs::write(
@@ -559,7 +668,7 @@ fn fuzz_random_sessions() {
     for s in base..base + sessions {
         let seed = s.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut trace = Vec::new();
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session(seed, steps, true, &mut trace)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session(seed, steps, true, tex, &mut trace)));
         let msg = match r {
             Ok(Ok(())) => continue,
             Ok(Err(e)) => e,

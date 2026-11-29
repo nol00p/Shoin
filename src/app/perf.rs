@@ -167,3 +167,82 @@ fn perf_long_wrapped_top() {
     assert_eq!(line(&app), 0, "and stay there");
     eprintln!("perf_long_wrapped_top: redraw median {redraw:?}, j/k median {moved:?}");
 }
+
+/// A TeX file against a `.txt` of the same text: the TeX highlighter's
+/// scan, at open and per edit, on a 5,000-line document and on one 200 KB
+/// paragraph line. Prints the numbers, and holds a TeX keystroke to at most
+/// twice the `.txt` one.
+///
+/// ```sh
+/// cargo test --release -- --ignored perf_tex --nocapture
+/// ```
+#[test]
+#[ignore]
+fn perf_tex_against_txt() {
+    use crate::text::buffer::Syntax;
+    let unit = "Some \\emph{text} with $x^2 + \\alpha$ and a {brace} % comment\n";
+    let lines: String = (0..5_000)
+        .map(|i| match i % 50 {
+            10 => "\\begin{align*}\n".to_string(),
+            12 => "\\end{align*}\n".to_string(),
+            20 => "\\begin{verbatim}\n".to_string(),
+            25 => "\\end{verbatim}\n".to_string(),
+            30 => format!("\\section{{Part {i}}}\n"),
+            _ => unit.to_string(),
+        })
+        .collect();
+    let long = format!("first\n{}\nlast\n", unit.trim_end().repeat(200_000 / unit.len()));
+    for (name, doc) in [("5,000 lines", &lines), ("one 200 KB line", &long)] {
+        let mut report = Vec::new();
+        let mut typed_txt = None;
+        for syntax in [Syntax::PlainProse, Syntax::Tex] {
+            let mut app = app_with(doc);
+            app.buffer.syntax = syntax;
+            app.term_size = (100, 40);
+            let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+            // Open: classify every line and draw the first frame.
+            let t = Instant::now();
+            app.refresh_blocks();
+            term.draw(|f| crate::render::frame::render(f, &app)).unwrap();
+            let open = t.elapsed();
+            // A full redraw: every line's entry built again, as after a
+            // theme change.
+            let redraw = median(
+                (0..5)
+                    .map(|_| {
+                        *app.cache.borrow_mut() = crate::render::cache::RenderCache::default();
+                        let t = Instant::now();
+                        term.draw(|f| crate::render::frame::render(f, &app)).unwrap();
+                        t.elapsed()
+                    })
+                    .collect(),
+            );
+            // A typed character in the middle (on the long line, in it).
+            let mid = if name == "5,000 lines" { 2_501 } else { 1 };
+            app.buffer.cursor = crate::text::cursor::Cursor::new(mid, 3);
+            keystroke(&mut app, &mut term, KeyCode::Char('i'));
+            let typed = median((0..21).map(|_| keystroke(&mut app, &mut term, KeyCode::Char('x'))).collect());
+            keystroke(&mut app, &mut term, KeyCode::Esc);
+            // `$$` typed at the head of the file: in TeX every line below
+            // turns to display math, so the rescan runs to the end, and
+            // back again on the undo.
+            app.buffer.cursor = crate::text::cursor::Cursor::new(0, 0);
+            keystroke(&mut app, &mut term, KeyCode::Char('i'));
+            keystroke(&mut app, &mut term, KeyCode::Char('$'));
+            let opened = keystroke(&mut app, &mut term, KeyCode::Char('$'));
+            keystroke(&mut app, &mut term, KeyCode::Esc);
+            let undone = keystroke(&mut app, &mut term, KeyCode::Char('u'));
+            report.push(format!(
+                "{syntax:?}: open {open:?}, full redraw {redraw:?}, typed char {typed:?}, $$ on line 0 {opened:?}, its undo {undone:?}"
+            ));
+            // TeX may cost what `.txt` does, twice over at most: a
+            // highlighter's price, not a walk of the document.
+            if syntax == Syntax::Tex && !cfg!(debug_assertions) {
+                let txt = typed_txt.expect("measured first");
+                assert!(typed <= txt * 2 + Duration::from_millis(1), "{name}: typed char {typed:?}, .txt {txt:?}");
+            }
+            typed_txt = Some(typed);
+        }
+        eprintln!("perf_tex {name}: {}", report.join(" | "));
+    }
+}

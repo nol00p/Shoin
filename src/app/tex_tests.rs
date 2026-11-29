@@ -257,3 +257,167 @@ fn a_refusal_leaves_dot_alone() {
     feed(&mut app, "ddgb.");
     assert_eq!(text(&app), "c\nd\n");
 }
+
+// ------------------------------------------------------------- phase 1
+
+/// The screen's cells, for checking colours.
+fn cells(app: &mut App) -> ratatui::buffer::Buffer {
+    app.refresh_blocks();
+    let mut t = Terminal::new(TestBackend::new(W, H)).unwrap();
+    t.draw(|f| crate::render::frame::render(f, app)).unwrap();
+    t.backend().buffer().clone()
+}
+
+/// Where `needle` is first drawn: (column, row) of its first cell.
+fn find(buf: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
+    for y in 0..H {
+        let row: String = (0..W).map(|x| buf[(x, y)].symbol().to_string()).collect();
+        if let Some(at) = row.find(needle) {
+            return (row[..at].chars().count() as u16, y);
+        }
+    }
+    let rows: Vec<String> = (0..H).map(|y| (0..W).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect();
+    panic!("{needle:?} not drawn:\n{}", rows.join("\n"));
+}
+
+/// The foreground every cell of `needle` is drawn in, which must be one.
+fn fg_of(buf: &ratatui::buffer::Buffer, needle: &str) -> ratatui::style::Color {
+    let (x, y) = find(buf, needle);
+    let fg = buf[(x, y)].fg;
+    for i in 0..needle.chars().count() as u16 {
+        assert_eq!(buf[(x + i, y)].fg, fg, "{needle:?} is not drawn in one colour");
+    }
+    fg
+}
+
+/// One small document, drawn: each token in the slot the spec gives it, the
+/// body text in the text colour, and a Markdown-looking line left alone.
+#[test]
+fn a_tex_document_is_drawn_highlighted() {
+    let d = Dir::new("frame");
+    let body = "\\documentclass{article}\n\\section{Intro}\nSome text, 5\\% % note\nx & y ~ z\n$a+b$ and **not bold**\n\\begin{verbatim}\n% raw $x$\n\\end{verbatim}\n";
+    let mut app = open(&d, "p.tex", body);
+    let buf = cells(&mut app);
+    let th = app.theme.clone();
+    let rt = |c: crate::render::theme::Color| c.to_ratatui();
+    assert_eq!(fg_of(&buf, "\\documentclass"), rt(th.syntax_keyword));
+    assert_eq!(fg_of(&buf, "{"), rt(th.syntax_punct));
+    assert_eq!(fg_of(&buf, "article"), rt(th.text));
+    let (x, y) = find(&buf, "Intro");
+    assert!(buf[(x, y)].modifier.contains(ratatui::style::Modifier::BOLD), "a section title is bold");
+    assert_eq!(buf[(x, y)].fg, rt(th.text));
+    assert_eq!(fg_of(&buf, "\\%"), rt(th.syntax_keyword));
+    assert_eq!(fg_of(&buf, "% note"), rt(th.syntax_comment));
+    assert_eq!(fg_of(&buf, "$a+b$"), rt(th.code));
+    assert_eq!(fg_of(&buf, "**not bold**"), rt(th.text), "Markdown stays text");
+    assert_eq!(fg_of(&buf, "verbatim"), rt(th.syntax_function));
+    let (x, y) = find(&buf, "% raw $x$");
+    assert_eq!((buf[(x, y)].fg, buf[(x, y)].bg), (rt(th.code), rt(th.code_bg)), "verbatim body");
+    assert_eq!(fg_of(&buf, "&"), rt(th.syntax_punct));
+    assert_eq!(fg_of(&buf, "~"), rt(th.syntax_punct));
+}
+
+/// Typing that opens or closes a region restyles the lines below it, and
+/// the kept render cache styles every line as a fresh one would.
+#[test]
+fn an_edit_that_opens_or_closes_verbatim_restyles_what_follows() {
+    let d = Dir::new("restyle");
+    // Long enough to span several rope chunks: the render cache then
+    // re-reads only the edited lines' text, and the lines below keep their
+    // entries unless their entering state is checked.
+    let filler = "filler \\cmd{arg} % c\n".repeat(300);
+    let body = format!("intro\n\\begin{{verbatim}}\n% raw\n\\end{{verbatim}}\n% after\n\\emph{{x}}\n{filler}");
+    let mut app = open(&d, "p.tex", &body);
+    let comment = app.theme.syntax_comment.to_ratatui();
+    let code = app.theme.code.to_ratatui();
+    assert_eq!(fg_of(&cells(&mut app), "% after"), comment);
+    // Break the closer: everything below is verbatim now.
+    feed(&mut app, "4G0lx");
+    assert_eq!(text(&app).lines().nth(3), Some("\\nd{verbatim}"));
+    let buf = cells(&mut app);
+    assert_eq!(fg_of(&buf, "% after"), code);
+    assert_eq!(fg_of(&buf, "\\emph"), code);
+    same_as_fresh(&mut app);
+    // Mend it: back as it was.
+    feed(&mut app, "u");
+    let buf = cells(&mut app);
+    assert_eq!(fg_of(&buf, "% after"), comment);
+    assert_eq!(fg_of(&buf, "\\emph"), app.theme.syntax_keyword.to_ratatui());
+    same_as_fresh(&mut app);
+    // Type inside the body, then after the closer.
+    feed(&mut app, "3GA $y$");
+    key(&mut app, KeyCode::Esc);
+    feed(&mut app, "5GA \\cmd");
+    key(&mut app, KeyCode::Esc);
+    let buf = cells(&mut app);
+    assert_eq!(fg_of(&buf, "% raw $y$"), code, "typed into the body: still verbatim");
+    assert_eq!(fg_of(&buf, "% after \\cmd"), comment, "typed after the closer: still a comment");
+    same_as_fresh(&mut app);
+    // Open a display block mid-file, then close it.
+    feed(&mut app, "ggo\\[");
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(fg_of(&cells(&mut app), "\\begin"), code, "inside \\[ the opener is math");
+    same_as_fresh(&mut app);
+    feed(&mut app, "o\\]");
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(fg_of(&cells(&mut app), "\\begin"), app.theme.syntax_keyword.to_ratatui());
+    same_as_fresh(&mut app);
+}
+
+/// The render cache kept across the edits styles each line as a fresh one.
+fn same_as_fresh(app: &mut App) {
+    app.refresh_blocks();
+    let mut cache = app.cache.borrow_mut();
+    let measure = cache.measure();
+    cache.sync(app, measure);
+    let mut fresh = crate::render::cache::RenderCache::default();
+    fresh.sync(app, measure);
+    for line in 0..app.buffer.line_count() {
+        assert_eq!(
+            cache.entry(line).map(|e| &e.styled),
+            fresh.entry(line).map(|e| &e.styled),
+            "line {line}: {:?}",
+            app.buffer.line_text(line)
+        );
+    }
+}
+
+/// `` ` `` and `'` do not pair in TeX (``` ``quote'' ```); brackets still do,
+/// and Markdown pairs all of them as before.
+#[test]
+fn backtick_and_quote_do_not_auto_pair_in_tex() {
+    let d = Dir::new("pair");
+    let mut app = open(&d, "p.tex", "\n");
+    app.config.editor.auto_pair = true;
+    feed(&mut app, "i``x''");
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(text(&app), "``x''\n");
+    feed(&mut app, "o'");
+    key(&mut app, KeyCode::Backspace);
+    feed(&mut app, "` ({[");
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(text(&app).lines().nth(1), Some("` ({[]})"));
+
+    let mut md = open(&d, "p.md", "\n");
+    md.config.editor.auto_pair = true;
+    feed(&mut md, "i`");
+    key(&mut md, KeyCode::Esc);
+    feed(&mut md, "o'");
+    key(&mut md, KeyCode::Esc);
+    assert_eq!(text(&md), "``\n''\n");
+}
+
+/// `:help tex` opens Files at the TeX entry.
+#[test]
+fn help_tex_finds_the_entry() {
+    let d = Dir::new("help");
+    let mut app = open(&d, "p.tex", "x\n");
+    app.run_command("help tex");
+    let help = app.help.as_ref().expect("help open");
+    assert_eq!(help.cats[help.cat].name, "Files");
+    assert!(help.status.is_none());
+    let rows = help.rows();
+    let at = help.mark.expect("a row marked");
+    assert!(rows[at].plain().contains("TeX files"), "{:?}", rows[at].plain());
+    assert!(rows[at + 1].plain().contains(".tex"), "{:?}", rows[at + 1].plain());
+}

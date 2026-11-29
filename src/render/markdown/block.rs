@@ -96,6 +96,11 @@ pub enum Open {
     /// until a line without a `|` ends it.
     InTable,
     InMath,
+    /// In a TeX buffer: what the TeX highlighter has open
+    /// ([`crate::render::tex::TexCont`], never `None`: a line that leaves
+    /// nothing open carries [`Open::None`]). The Markdown classifier never
+    /// sees it.
+    Tex(crate::render::tex::TexCont),
 }
 
 /// The list items open above a line, outermost first, as (marker column, text
@@ -496,7 +501,7 @@ fn find_math_close(s: &str) -> Option<usize> {
 pub fn classify(line: &str, carry: &Carry, is_file_head: bool, math: bool, tab_width: usize) -> (BlockKind, Carry) {
     // Inside a fence, front matter or math block the line is text, not
     // structure: the items around it stay as they are.
-    if !matches!(carry.open, Open::None | Open::InTable) {
+    if !matches!(carry.open, Open::None | Open::InTable | Open::Tex(_)) {
         let (kind, open) = classify_block(line, &carry.open, 0, is_file_head, math, tab_width);
         let items = carry.items.after_line(&kind);
         return (kind, Carry { open, items });
@@ -509,12 +514,17 @@ pub fn classify(line: &str, carry: &Carry, is_file_head: bool, math: bool, tab_w
 }
 
 /// [`classify`] for a buffer of either kind: a TeX buffer's (`tex`) lines
-/// carry no Markdown structure, so each is blank or a paragraph and nothing
-/// crosses a line. That one rule is what turns off, in `.tex`, everything
-/// that reads the classification: list continuation and list verbs,
-/// headings and their folds, fences, tables, quotes, front matter, `$$`
-/// blocks and Mermaid previews. TeX's own math regions come later
-/// (`local/tex-spec.md`, phase 2).
+/// carry no Markdown structure, so each is blank or a paragraph. That one
+/// rule is what turns off, in `.tex`, everything that reads the
+/// classification: list continuation and list verbs, headings and their
+/// folds, fences, tables, quotes, front matter, `$$` blocks and Mermaid
+/// previews. TeX's own math blocks come later (`local/tex-spec.md`, phase 2).
+///
+/// What a TeX line does carry is the highlighter's state
+/// ([`crate::render::tex::next_cont`]): an open display math region, math or
+/// verbatim environment, as [`Open::Tex`]. The rescan in
+/// [`BlockCache::invalidate_from`] then stops where that state settles, as it
+/// does for a fence's lexer state.
 pub fn classify_in(
     tex: bool,
     line: &str,
@@ -526,8 +536,16 @@ pub fn classify_in(
     if !tex {
         return classify(line, carry, is_file_head, math, tab_width);
     }
+    use crate::render::tex::{next_cont, TexCont};
     let kind = if line.trim().is_empty() { BlockKind::Blank } else { BlockKind::Paragraph };
-    (kind, Carry::default())
+    let entering = match carry.open {
+        Open::Tex(cont) => cont,
+        _ => TexCont::None,
+    };
+    match next_cont(line, entering) {
+        TexCont::None => (kind, Carry::default()),
+        open => (kind, Carry::from(Open::Tex(open))),
+    }
 }
 
 /// `classify` for one line, given the block it is inside and the column
@@ -587,7 +605,7 @@ fn classify_block(
             }
             return (BlockKind::MathBlock, Open::InMath);
         }
-        Open::None => {}
+        Open::None | Open::Tex(_) => {}
     }
 
     // Leading whitespace: 4+ columns past `base` is (CommonMark) indented
@@ -1480,5 +1498,102 @@ mod tests {
         assert!(matches!(cache.kinds[5], BlockKind::FenceBody { .. }));
         assert_eq!(cache.kinds[6], BlockKind::FenceClose);
         assert!(!cache.carry.contains(&Carry::from(Open::InMath)));
+    }
+
+    fn tex_buf(text: &str) -> Buffer {
+        let mut b = buf(text);
+        b.syntax = Syntax::Tex;
+        b
+    }
+
+    /// A TeX buffer carries the highlighter's state, and only that: no
+    /// Markdown structure, and nothing for a line that leaves nothing open.
+    #[test]
+    fn tex_lines_carry_the_highlighter_state() {
+        use crate::render::tex::TexCont;
+        let b = tex_buf("# h\n\\begin{verbatim}\n- x\n\n\\end{verbatim}\n$$\na\n$$\ntext\n");
+        let c = BlockCache::build(&b, true, 4);
+        let open: Vec<Open> = c.carry.iter().map(|c| c.open.clone()).collect();
+        let v = Open::Tex(TexCont::Verbatim(0));
+        let m = Open::Tex(TexCont::DisplayDollars);
+        assert_eq!(open, [Open::None, Open::None, v.clone(), v.clone(), v, Open::None, m.clone(), m, Open::None, Open::None]);
+        for k in &c.kinds {
+            assert!(matches!(k, BlockKind::Paragraph | BlockKind::Blank), "{k:?}");
+        }
+        assert!(c.carry.iter().all(|c| !c.in_list()));
+        assert!(!c.math_open_at_end, "TeX math is not a Markdown math block");
+    }
+
+    /// Body edits in a TeX file rescan a line or two; opening a verbatim
+    /// environment mid-file rescans to the end (everything below is its
+    /// body), and so does closing it again; a whole block pasted at once
+    /// stops right after its closer.
+    #[test]
+    fn a_tex_edit_rescans_only_as_far_as_the_state_moves() {
+        let mut b = tex_buf(&"Some \\emph{text} $x$ % c\n\n".repeat(500));
+        let mut cache = BlockCache::build(&b, true, 4);
+        b.clear_dirty();
+        b.insert_str(Cursor::new(400, 0), "more \\cmd ");
+        let (first, last) = b.take_dirty().unwrap();
+        assert!(cache.invalidate_from(&b, first, last) < 403);
+
+        b.insert_str(Cursor::new(300, 0), "\\begin{verbatim}");
+        let (first, last) = b.take_dirty().unwrap();
+        assert_eq!(cache.invalidate_from(&b, first, last), b.line_count() - 1, "to the end");
+        assert_eq!(cache.carry, BlockCache::build(&b, true, 4).carry);
+
+        b.insert_str(Cursor::new(310, 0), "\\end{verbatim}");
+        let (first, last) = b.take_dirty().unwrap();
+        assert_eq!(cache.invalidate_from(&b, first, last), b.line_count() - 1, "to the end again");
+        assert_eq!(cache.carry, BlockCache::build(&b, true, 4).carry);
+        assert_eq!(cache.carry[311].open, Open::None);
+        assert!(matches!(cache.carry[305].open, Open::Tex(_)));
+
+        b.insert_str(Cursor::new(200, 0), "\\[\nx\n\\]\n");
+        let (first, last) = b.take_dirty().unwrap();
+        assert!(cache.invalidate_from(&b, first, last) < 206);
+        assert_eq!(cache.carry, BlockCache::build(&b, true, 4).carry);
+    }
+
+    /// Random TeX edits, one or several between rescans, adding and removing
+    /// lines: the kept state always matches a full build.
+    #[test]
+    fn tex_edits_match_a_full_build() {
+        let pool = [
+            "\\begin{verbatim}", "\\end{verbatim}", "$$", "\\[", "\\]", "\\begin{align*}", "\\end{align*}", "% $$",
+            "text", "", "\\verb|$$|", "$x$", "\\section{a", "\\begin{lstlisting}[x]", "\\end{lstlisting}", "a\nb", "\n\n",
+        ];
+        let mut seed = 23u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..300 {
+            let lines: Vec<&str> = (0..16).map(|_| pool[next(pool.len())]).collect();
+            let mut b = tex_buf(&(lines.join("\n") + "\n"));
+            let mut cache = BlockCache::build(&b, true, 4);
+            b.clear_dirty();
+            for _ in 0..6 {
+                for _ in 0..1 + next(3) {
+                    let len = b.rope.len_chars();
+                    if next(2) == 0 && len > 0 {
+                        let from = next(len);
+                        let to = (from + 1 + next(12)).min(len);
+                        b.delete_chars(from, to);
+                    } else {
+                        let line = next(b.line_count());
+                        let piece = format!("{}\n", pool[next(pool.len())]);
+                        b.insert_str(Cursor::new(line, 0), &piece);
+                    }
+                }
+                let Some((first, last)) = b.take_dirty() else { continue };
+                cache.invalidate_from(&b, first, last);
+                let fresh = BlockCache::build(&b, true, 4);
+                assert_eq!(cache.kinds, fresh.kinds, "{}", b.rope);
+                assert_eq!(cache.carry, fresh.carry, "{}", b.rope);
+            }
+        }
     }
 }

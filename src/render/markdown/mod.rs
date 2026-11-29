@@ -41,10 +41,12 @@ pub fn style_line_with(
         attrs: Attrs::default(),
     };
 
-    // A `.tex` line has its own highlighter; `.txt` and unstyled buffers
-    // get no Markdown styling at all.
+    // A `.tex` line has its own highlighter, which needs the state entering
+    // the line: the render cache calls it directly with that. Read alone, a
+    // line is taken as entered in body text. `.txt` and unstyled buffers get
+    // no Markdown styling at all.
     if syntax == Syntax::Tex {
-        return crate::render::tex::style_line(line, theme);
+        return crate::render::tex::style_line(line, Default::default(), theme);
     }
     if syntax != Syntax::Markdown {
         return whole(len, base);

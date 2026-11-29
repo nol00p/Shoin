@@ -2228,7 +2228,13 @@ fn quote_continuation(line: &str) -> Option<String> {
 
 /// The closing half of an auto-pair opener. Quotes and backticks close
 /// themselves; brackets have a distinct partner.
-fn pair_for(c: char) -> Option<char> {
+///
+/// In a TeX buffer (`tex`) `` ` `` and `'` are not pairs: TeX quotes are
+/// ``` ``x'' ```, an opener and a different closer.
+fn pair_for(c: char, tex: bool) -> Option<char> {
+    if tex && matches!(c, '`' | '\'') {
+        return None;
+    }
     Some(match c {
         '(' => ')',
         '[' => ']',
@@ -2241,8 +2247,12 @@ fn pair_for(c: char) -> Option<char> {
 }
 
 /// Whether this character is the CLOSING half of a pair — the set typing can
-/// step over rather than duplicate.
-fn closer_of(c: char) -> Option<char> {
+/// step over rather than duplicate. Not `` ` `` or `'` in TeX (`tex`), which
+/// pair with nothing there ([`pair_for`]): typing ``` '' ``` writes both.
+fn closer_of(c: char, tex: bool) -> Option<char> {
+    if tex && matches!(c, '`' | '\'') {
+        return None;
+    }
     Some(match c {
         ')' => '(',
         ']' => '[',
