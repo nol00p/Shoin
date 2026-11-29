@@ -16,7 +16,8 @@ reference/
 
 ## Try it
 
-Open the composition. Embeds expand in place by default:
+Open the composition. Embeds show as links until you expand them,
+so run `:embed short` first:
 
 ```sh
 shoin examples/transclusion/main.md
@@ -27,8 +28,8 @@ showing more:
 
 | Mode | What you see |
 |---|---|
-| `:embed none` | the `![[…]]` links, unexpanded |
-| `:embed short` | each target's own text, in a labelled box (the default) |
+| `:embed none` | the `![[…]]` links, unexpanded (the default) |
+| `:embed short` | each target's own text, in a labelled box |
 | `:embed rec` | …and whatever those targets embed, recursively |
 | `:embed full` | the same, with no boxes — one continuous document |
 

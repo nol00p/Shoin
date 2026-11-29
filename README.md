@@ -38,10 +38,16 @@ desk built into a bay by the window, and nothing else in the room.
   italic, quotes, task lists, tables and highlighted code. Tables line up
   their columns in the file as you type.
   → [Live preview](docs/live-preview.md)
+- **Diagrams from plain text.** A `mermaid` fence draws as a diagram, in
+  text or as a picture on Kitty and iTerm2, and HTML and PDF export draw it
+  as an image. The cursor in the fence shows its source. Off until you
+  install the [Merman CLI](https://github.com/Latias94/merman) and set
+  `mermaid_renderer`. → [Mermaid](docs/mermaid.md)
 - **Vim grammar, plus writer verbs.** Operators, motions, text objects, counts,
   registers and `.` — and `gb` for bold, `gt` to tick a task, `g1`–`g6` for
   headings, `>al` and `Alt-j` to nest and move a list item with everything
-  under it. `zc` folds a section or a list item into one line.
+  under it. `zc` folds a section or a list item into one line. Search with
+  Vim patterns and replace across a line range with `:s`.
   → [Editing](docs/editing.md) · [Writing](docs/writing.md)
 - **Notes that compose.** `[[links]]` you walk with `gf`, `![[embeds]]` that
   pull one note into another, and export to Markdown, text, HTML or PDF.
@@ -75,6 +81,14 @@ layout as soon as the cursor leaves.
 
 <p align="center">
   <img src="docs/media/math.gif" alt="A note with a sum and its limits, a matrix beside cases and the quadratic formula laid out over several rows; the cursor shows a block's TeX, a row added to the matrix appears in its layout, and inline math shows eˣ and xᵦ off the cursor's line" width="800">
+</p>
+
+**Mermaid** — a flowchart and a sequence diagram drawn off the cursor; the
+cursor in a fence shows its source, and an edit shows in the diagram as soon
+as the cursor leaves.
+
+<p align="center">
+  <img src="docs/media/mermaid.gif" alt="A note with a flowchart and a sequence diagram drawn as text; the cursor entering a fence shows its Mermaid source, and a message added to the sequence diagram appears in it once the cursor leaves" width="800">
 </p>
 
 **Editing prose with Vim's grammar** — `ciw` and `.`, moving a paragraph with
@@ -177,6 +191,7 @@ Files, and Config, which explains every option.
 - [Getting started](docs/getting-started.md) — install, requirements, first run
 - [Live preview](docs/live-preview.md) — how concealment works
 - [Math](docs/math.md) — inline `$…$` as Unicode, `$$` blocks laid out over several rows
+- [Mermaid](docs/mermaid.md) — terminal previews and static HTML/PDF export with Merman
 - [Editing](docs/editing.md) — motions, operators, text objects, lists, registers,
   [folding](docs/editing.md#folding), [the `:` command line](docs/editing.md#the-command-line)
 - [Clipboard](docs/clipboard.md) — system clipboard, SSH, pasting
