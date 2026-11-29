@@ -10,22 +10,26 @@ shell without opening the editor.
   :export [md|txt|html|pdf] [justify]
 ```
 
-It opens a save dialog with a suggested name you can change: the document's
+Save the document with `:w` before exporting. The command opens a save dialog with a suggested name you can change: the document's
 name with the format's extension, beside it. The default format is `md`, and
 since `notes.md` is the document itself, its Markdown export is named
 `notes-export.md`.
+
+HTML and PDF export run in the background. You can keep editing while they
+run. Before writing, Shoin checks again that the destination is unchanged
+and still distinct from the document and anything the export reads from it.
 
 ## From the shell
 
 ```sh
 shoin --export notes.md --format html --out notes.html
-shoin --export notes.md --format txt --stdout | pandoc …
+shoin --export notes.md --format txt --stdout | wc -l
 shoin --export notes.md --format html --justify --out notes.html
 ```
 
-Without `--out`, the file is written beside the document under the name
-`:export` suggests. No terminal is acquired, so it composes into pipelines and build scripts. The
-flags are in the [command-line reference](reference/cli.md).
+Without `--out` or `--stdout`, the file is written beside the document
+under the name `:export` suggests. Export works in pipelines and build scripts. Config
+warnings go to stderr. See the [command-line reference](reference/cli.md).
 
 To read a note in the terminal rather than write a file, use `shoin -p`
 instead: it prints the page as the editor shows it, styled, with pictures.

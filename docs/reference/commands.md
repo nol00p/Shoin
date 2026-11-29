@@ -33,6 +33,7 @@ after `:e`, `:w`, `:saveas` and `:wq`, an option and then its value after
 | `:substitute /pattern/replacement/[flags] [count]` `:s` `:su` | replace the first match on each addressed line. Use `%` for the whole document and `g` for every match |
 | `:fixlist` | re-indent the list under the cursor, or every list a Visual selection or a range touches, so other tools read it as Shoin shows it — see [Editing](../editing.md#lists) |
 
+Use `:s` or `:&` to repeat without flags, or `:&&` to keep the flags.
 See [Search and replace](../editing.md#search-and-replace) for patterns, flags,
 confirmation and repeats.
 
@@ -154,7 +155,9 @@ Brackets mark the current match.
 - The force forms are `:write!` / `:w!`, `:saveas!` / `:sav!`, `:wq!` / `:x!`, `:qall!` / `:qa!` / `:Q!`, `:bdelete!` / `:bd!`,
   `:q!` and `:revert!`. `:e!` reloads the config.
 
-- A line address, alone, opens a fold it lands in, as `42G` does.
+- A line address, alone, opens a fold it lands in, as `42G` does. In
+  read-only mode a numbered jump starts at the line’s first screen row,
+  subject to the end of the page. `:$` scrolls to the bottom, like `G`.
 - A number after a space adds to the address before it, as in vim: `:3 2`
   is line 5.
 - An address past the end is the last line, and one before the start is

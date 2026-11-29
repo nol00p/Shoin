@@ -170,8 +170,8 @@ dim_markers    = true
 - On 16- and 256-color terminals, Shoin maps theme colors to the terminal
   palette. Indexed fallbacks never change a palette colour you set; an RGB
   colour you set is still kept visible when Shoin converts it to the
-  palette. The selection and search matches also set their own text
-  color, as Neovim's defaults do: black on white for the selection and
+  palette. Selections, search matches and substitution confirmations have
+  their own text colors, as Neovim's defaults do: black on white for the selection and
   black on bright yellow for search matches when the theme's colors need
   replacing. Text on a `==highlight==` in the highlight's own slot, such
   as a heading, is drawn in black or white. Truecolor terminals use the

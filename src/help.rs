@@ -592,7 +592,7 @@ gg G :: first · last line. With a count, go to that line
 :+3 :-2 :.+3 :$-1 :: a line counted from the cursor's · from the last. A range, :3,7, goes to its last line
 1 to 9 :: start a count; 0 can follow another digit
 H M L :: top · middle · bottom of the screen
-> gg G :42 H M L and the page keys keep the column, as j and k do; so do dd >> <<.
+> gg G :42 H M L and the page keys keep the column, as j and k do; so do dd >> <<. After $, vertical moves stay at the end of each line.
 
 ## Folds — a list item with its sub-items, or a heading's section
 za :: fold or unfold here
@@ -602,7 +602,7 @@ zM zR :: fold every item and section · unfold everything
 
 ## Along the line
 f{c} t{c} :: to the next c · to just before it
-F{c} T{c} :: the same, backward
+F{c} T{c} :: the same, backward. Use Tab to find a tab in either direction
 ; , :: repeat · reverse the last f or t
 
 ## Scrolling
@@ -640,8 +640,8 @@ o O :: on a new line below · above
 Esc Ctrl-c jk :: back to Normal. jk is input.escape_alias; \"\" turns it off
 Ctrl-s :: save and keep typing. In Normal and Visual it saves, as :w
 Enter :: continues a list marker or quote; on an empty item it ends the list (editor.auto_indent)
-Tab Shift-Tab :: on a list item's line, indent · outdent it (editor.list_tab). Elsewhere Tab inserts spaces or a tab (editor.expand_tab)
-Backspace Delete :: delete before · under the cursor
+Tab Shift-Tab :: on a list item's line, indent · outdent it (editor.list_tab). Elsewhere Tab inserts spaces to the next tab stop or a tab (editor.expand_tab)
+Backspace Delete :: delete before · under the cursor. Backspace in the indent goes to the previous tab stop
 Left Right Up Down :: move the cursor
 Home End :: start · end of line
 PageUp PageDown :: move half a page up · down
@@ -657,7 +657,7 @@ gu gU g~ :: lowercase · uppercase · toggle case. guu gUU g~~ take whole lines
 x X :: delete the character under · before the cursor
 D C :: delete · change to the end of the line
 Y :: yank whole lines, like yy
-r{c} :: replace the character under the cursor. r Enter splits the line
+r{c} :: replace the character under the cursor. Tab inserts a tab or spaces to the next stop. Enter splits the line
 ~ J :: toggle case · join the next line on
 p P :: paste after · before
 u Ctrl-r :: undo · redo in Normal
@@ -666,7 +666,7 @@ u Ctrl-r :: undo · redo in Normal
 . :: repeat the last change in Normal
 :s :su :substitute :: replace a Vim pattern, as in :%s/old/new/g
 :& :&& :: repeat a substitution · repeat with flags
-& g& :: repeat on this line · repeat throughout the file with flags
+& g& :: repeat on this line without flags · use the last search pattern, replacement and flags throughout the file
 
 ## Text objects — after an operator, or in Visual: diw, ca(, vip
 iw aw :: inner · around word
@@ -685,7 +685,7 @@ v V :: select by character · by line. In Visual, start a new selection at the c
 Esc :: leave Visual or clear a pending command
 d x / c s / y :: delete · change · yank the selection
 o :: swap the ends
-> < u U :: indent · outdent · lowercase · uppercase
+> < u U :: indent · outdent · lowercase · uppercase. gu and gU also change case
 i{obj} a{obj} :: select a text object: viw, vap
 p P :: replace the selection with the register; p keeps what it replaced, P keeps the register
 ~ r{c} :: toggle the case · replace every selected character with c
@@ -788,9 +788,11 @@ const VIEW: &str = "
 ## Read-only — shoin -R, :view or <leader>v
 :view :: read-only on · off: every line concealed, no caret
 <leader>v :: the same on a key (toggle_view); in read-only too, to switch back
-j k :: scroll a line
-Ctrl-d Ctrl-u :: half a page
+j k :: scroll a screen row
+Ctrl-d Ctrl-u :: half a page down · up
+Ctrl-f Ctrl-b :: a page down · up
 gg G :: top · bottom
+:42 :$ :: scroll to line 42 · the bottom of the document
 / ? n N :: search
 q :: close the buffer. Quit if it is the last one
 i :: switch to editing on entry to read-only or after a refused edit
@@ -822,6 +824,7 @@ g Home / G End :: top · bottom
 :revert :revert! :: re-read the file from disk; ! discards unsaved changes
 
 ## Export
+> HTML and PDF export run in the background, so you can keep editing.
 :export [{export}] [justify] :: write the finished document out, through a dialog with a name you can change. html is one self-contained page; pdf needs pandoc and a layout engine (typst is the smallest). justify stretches html and txt to fill the measure
 
 ## File tree — beside the page

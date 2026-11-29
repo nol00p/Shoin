@@ -12,7 +12,7 @@ shoin --print-config     # print the whole resolved config
 
 The annotated defaults also live in this repo's [`shoin/`](../shoin/) folder,
 one file per category: `editor`, `glyphs`, `input`, `keys`, `layout`, `theme`
-and `tree`.
+and `tree`. See [Configuration defaults](reference/config.md) for the full listing.
 
 ## Common settings
 
@@ -111,10 +111,10 @@ Working-directory config (steps 3 and 4) cannot enable `mermaid_renderer`.
 
 ## Details
 
-- On 16- and 256-color terminals, Shoin draws selections and search matches
-  in their own text color. Indexed fallbacks never change a palette colour
-  you set; an RGB colour you set is still kept visible when Shoin converts
-  it to the palette.
+- On 16- and 256-color terminals, Shoin draws selections, search matches
+  and substitution confirmations in their own text colors. Text on `==highlight==` uses the highlight’s
+  text color. Explicit palette colors are kept, and truecolor terminals
+  continue to use the theme’s RGB colors.
 - A parse error keeps the running config instead of dropping you into a broken
   one. A malformed binding is skipped with a warning, never fatal.
 - Bindings match exactly, so one that is also the start of a longer binding
@@ -123,7 +123,7 @@ Working-directory config (steps 3 and 4) cannot enable `mermaid_renderer`.
 - `[keys.insert]` takes single keys only. `"<S-Tab>"` names `Shift-Tab`.
 - `list_renumber = false` leaves the numbers of a `1.` `2.` `3.` list as you
   wrote them when `>al`, `<al`, `Alt-j` or `Alt-k` moves an item. `list_tab =
-  false` makes `Tab` type a tab on a list item too — see
+  false` makes `Tab` follow `expand_tab` on a list item too — see
   [Editing](editing.md#lists).
 - `table_align = "manual"` stops Shoin rewriting a table when you leave
   Insert; `ga` still aligns it on demand. See [Writing](writing.md#writer-verbs).

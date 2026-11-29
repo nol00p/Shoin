@@ -85,6 +85,9 @@ See [Reading](reading.md#print-a-note).
 
 ## Details
 
+- `:embed full` uses the whole measure for embedded text and pictures,
+  including when `transclude.border` is on. Styled text and links keep
+  their styling as they wrap inside expanded notes.
 - An embed on the cursor's line shows its raw source, as `**bold**` does.
   Embedded text belongs to another file, so it can't be edited from here.
 - An embed shows its note as last saved, including a note `gf` just created.

@@ -36,6 +36,12 @@ configured local renderer. See [Mermaid](mermaid.md) for setup and examples.
 
 ## Details
 
+- A closing fence can sit up to three columns past the margin or its list
+  item’s text column. At four or more columns it stays part of the code.
+  The editor uses CommonMark’s four-column tab stops for this check, or
+  the configured indent width when that gives a smaller count.
+- The view keeps the same text on top when rows rewrap or change height,
+  for example after a resize, a split, a measure change or a Mermaid preview.
 - In Visual mode the whole selection renders raw, so you never operate on
   markers you can't see.
 - An `![[embed]]` on the cursor's line also shows its raw source, which is why

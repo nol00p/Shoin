@@ -63,7 +63,7 @@ It never overwrites a config you already have unless you add `--force`.
 |---|---|
 | **OS** | macOS or Linux, x86_64 or ARM — Windows is not supported yet |
 | **Rust** | 1.88 or newer, only to build from source |
-| **Terminal** | truecolor (24-bit) support |
+| **Terminal** | truecolor (24-bit), 256-color or 16-color support |
 | **Font** | a [Nerd Font](https://www.nerdfonts.com/) — or set `glyphs.nerd_fonts = false` |
 | **PDF export only** | `pandoc` and a layout engine: `brew install pandoc typst` on macOS; on Linux, pandoc from your package manager and typst from [its releases](https://github.com/typst/typst/releases) |
 
