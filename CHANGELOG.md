@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**Files**
+
+- A `.tex` file opens as TeX source, with no Markdown preview. The
+  Markdown verbs (`gb`, `g1`, the list keys, `gf`, `:export`) say
+  `not available in .tex files` and leave the text as it was, and
+  `--export` refuses a `.tex` file. Vim editing works as usual (#78,
+  #205).
+- `.tex` files are highlighted in every theme: commands, environments,
+  braces, comments, math, verbatim and `\verb`, with section titles in
+  bold. Math is coloured, not drawn. `` ` `` and `'` do not auto-pair
+  there. `:help tex` and a new TeX files page describe it (#78, #206).
+
 ## 0.2.6
 
 **Editing**
