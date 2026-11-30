@@ -19,6 +19,7 @@ feature does; the edge cases are under **Details** at the end.
 - [Reading](reading.md) — print a note with `-p`, page it, read one piped in, or open it read-only with `-R`
 - [Export](export.md) — Markdown, text, HTML and PDF
 - [Files](files.md) — saving, autosave, outside edits and the `:diff` merge
+- [TeX files](tex.md) — `.tex` files: highlighting, and what the Markdown verbs say there
 - [Configuration](configuration.md) — the config folder, themes, key bindings
 
 **Reference**
