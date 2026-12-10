@@ -133,7 +133,8 @@ pub fn scan(line: &str, cont: TexCont) -> (Scanned, TexCont) {
 /// and a display opener in the middle of a line (`see \[x\] here`,
 /// `a $$x$$ b`), as [`Inline::Latex`] spans. The outer range includes the
 /// delimiters and the inner range covers the TeX between them, in char indices.
-/// `entering` is the state entering the line.
+/// A line entering inside a display or verbatim region yields no spans,
+/// even if that line closes the region.
 #[allow(dead_code, reason = "The TeX display-math track wires this into the render cache")]
 pub fn math_spans(line: &str, entering: TexCont) -> Vec<crate::render::markdown::inline::InlineSpan> {
     let mut spans = Vec::new();
@@ -458,6 +459,8 @@ impl<'a, 'o> Scanner<'a, 'o> {
                                 let k = k as u8;
                                 if body_starts_next_line(k) {
                                     verbatim_next.get_or_insert(k);
+                                    // The options still get TeX highlighting,
+                                    // but the opener's options stay raw.
                                     self.spans = None;
                                     continue;
                                 }
@@ -747,6 +750,26 @@ mod tests {
         ] {
             assert!(math_spans(line, entering).is_empty(), "{line:?}");
         }
+    }
+
+    #[test]
+    fn math_spans_resume_after_regions_opened_and_closed_on_the_line() {
+        for line in [
+            r"\begin{verbatim} $x$ \end{verbatim} $y$",
+            r"\begin{equation} $x$ \end{equation} $y$",
+            r"\[x\] $y$",
+            "$$x$$ $y$",
+        ] {
+            let spans = math_spans(line, TexCont::None);
+            assert_eq!(spans.len(), 1, "{line:?}");
+            assert_eq!(spans[0].outer, line.len() - 3..line.len(), "{line:?}");
+        }
+
+        let line = r"see \[a \verb|\]| b\] $y$";
+        let spans = math_spans(line, TexCont::None);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(&line[spans[0].inner.clone()], r"a \verb|\]| b");
+        assert_eq!(&line[spans[1].inner.clone()], "y");
     }
 
     #[test]
