@@ -2296,4 +2296,7 @@ mod mermaid_tests;
 mod tex_tests;
 
 #[cfg(test)]
+mod tex_math_tests;
+
+#[cfg(test)]
 mod perf;

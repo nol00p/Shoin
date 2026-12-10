@@ -28,12 +28,21 @@ pub enum Syntax {
     Markdown,
     /// Reduced ruleset — no wiki links, no tags: `.txt`
     PlainProse,
-    /// LaTeX source: `.tex`. No Markdown at all — no block structure, no
-    /// concealment, no writer verbs — and its own highlighter
-    /// ([`crate::render::tex`]). See `local/tex-spec.md`.
+    /// LaTeX source: `.tex`. No Markdown at all — no Markdown block
+    /// structure, no concealment but its math, no writer verbs — and its own
+    /// highlighter ([`crate::render::tex`]). See `local/tex-spec.md`.
     Tex,
     /// No styling at all.
     None,
+}
+
+impl Syntax {
+    /// Whether math is drawn in this kind of file when `layout.conceal` is
+    /// on: Markdown's `$…$` and `$$` blocks, TeX's math (`local/tex-spec.md`,
+    /// rule 6). In TeX math is all that conceals.
+    pub fn draws_math(self) -> bool {
+        matches!(self, Syntax::Markdown | Syntax::Tex)
+    }
 }
 
 pub struct Buffer {

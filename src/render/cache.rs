@@ -220,7 +220,8 @@ pub struct RenderCache {
     revision: u64,
     /// Whether each line took its concealed form in the current row index.
     concealed: Vec<bool>,
-    /// Whether concealment is on at all this frame (`layout.conceal`, Markdown).
+    /// Whether concealment is on at all this frame (`layout.conceal`, in a
+    /// file that draws math: [`Syntax::draws_math`]).
     conceal_on: bool,
     /// First visual row of each line, plus a final total-rows sentinel. Always
     /// `entries.len() + 1` long after a sync.
@@ -585,7 +586,7 @@ impl RenderCache {
     /// work only, so a cursor move that re-reveals a line costs O(lines) adds
     /// rather than a re-parse.
     fn index(&mut self, app: &App, doc: &BufferState, pane: PaneId, n: usize) {
-        let conceal_on = app.config.layout.conceal && doc.buffer.syntax == Syntax::Markdown;
+        let conceal_on = app.config.layout.conceal && doc.buffer.syntax.draws_math();
         let spacing = app.config.layout.line_spacing.min(crate::render::layout::MAX_LINE_SPACING) as usize;
         // Only the document under the cursor has an active (raw) line. A pane
         // showing another one conceals throughout — there is no cursor in it to
@@ -613,9 +614,10 @@ impl RenderCache {
         self.embed_openers.clear();
         self.diagram_status.clear();
         if conceal_on && doc.blocks.revision == doc.buffer.revision {
+            let tex = doc.buffer.syntax == Syntax::Tex;
             for b in hidden::math_blocks(&doc.blocks).iter().cloned() {
                 let active = current && app.active.start < b.end && app.active.end >= b.start;
-                if !active && self.folded.count_in(b.clone()) == 0 && self.lay_out(app, b.clone()) {
+                if !active && self.folded.count_in(b.clone()) == 0 && self.lay_out(app, b.clone(), tex) {
                     self.laid_out.push(b);
                 }
             }
@@ -857,7 +859,10 @@ impl RenderCache {
 
     /// Lay out the closed display block `b` if its layout is missing or
     /// stale, and say whether it fits. See the module doc for the key.
-    fn lay_out(&mut self, app: &App, b: std::ops::Range<usize>) -> bool {
+    ///
+    /// `tex` says the block is a TeX buffer's ([`tex_display_of`]); a TeX
+    /// block whose source does not read as one block lays out to nothing.
+    fn lay_out(&mut self, app: &App, b: std::ops::Range<usize>, tex: bool) -> bool {
         let serial = |e: &Option<Box<LineEntry>>| e.as_ref().map_or(0, |e| e.id);
         let rest = &self.entries[b.start + 1..b.end];
         let Some(opener) = self.entries[b.start].as_deref() else { return false };
@@ -871,11 +876,11 @@ impl RenderCache {
             .iter()
             .map(|e| e.as_ref().map_or("", |e| e.source.as_str()))
             .collect();
-        let tex = tex_of(&lines);
+        let source = if tex { tex_display_of(&lines) } else { Some(tex_of(&lines)) };
         let ws: String = opener.source.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
         let indent = usize::from(text_width(&ws, tab));
         let room = usize::from(self.measure).saturating_sub(indent);
-        let rows = crate::render::math::layout(&tex, room).filter(|r| !r.is_empty());
+        let rows = source.and_then(|t| crate::render::math::layout(&t, room)).filter(|r| !r.is_empty());
         let pad = rows.as_ref().map_or(0, |r| {
             let w = usize::from(text_width(&r[0], tab));
             indent + room.saturating_sub(w) / 2
@@ -1186,6 +1191,173 @@ fn tex_of(lines: &[&str]) -> String {
     out
 }
 
+/// The TeX a TeX buffer's display block lays out, from its lines
+/// (`local/tex-spec.md`, phase 2), or `None` when they do not read as one
+/// block, which then shows as its source:
+///
+/// - `%` comments go (not `\%`), then the opener and its own closer:
+///   `$$…$$`, `\[…\]`, `\begin{equation}…\end{equation}` (and
+///   `equation*`, `displaymath`) leave their body; `align`, `align*`,
+///   `gather` and `gather*` keep their `\begin`/`\end`, which the math
+///   parser reads as an aligned grid or centred rows (`gather*` as
+///   `gather`).
+/// - `\label{…}`, `\tag{…}`, `\tag*{…}`, `\nonumber` and `\notag` go:
+///   equation numbers and their names are output, not maths.
+/// - Not a block: a first line that opens none, a last line that does not
+///   end with its closer (text after it, `\] and so`), or a closer inside
+///   (`\[ a \] \[ b \]` over two lines), which the highlighter's state
+///   cannot tell from one region.
+pub(crate) fn tex_display_of(lines: &[&str]) -> Option<String> {
+    use crate::render::markdown::block::TexOpener;
+    let (opener, open_len) = TexOpener::of(lines.first()?)?;
+    let mut text = String::new();
+    for (i, line) in lines.iter().enumerate() {
+        let content = tex_uncommented(line);
+        text.push_str(content.trim_start());
+        if content.len() == line.len() && i + 1 < lines.len() {
+            text.push('\n');
+        }
+    }
+    let text = text[open_len..].trim_end();
+    let closes = |rest: &str| match opener {
+        TexOpener::Dollars => rest.starts_with("$$").then_some(2),
+        TexOpener::Bracket => rest.starts_with("\\]").then_some(2),
+        TexOpener::Env(name) => {
+            let arg = rest.strip_prefix("\\end")?;
+            let (range, past) = crate::render::tex::env_arg(arg.as_bytes(), 0)?;
+            (arg[range] == *name).then_some("\\end".len() + past)
+        }
+    };
+    let close_at = match opener {
+        TexOpener::Dollars | TexOpener::Bracket => text.len().checked_sub(2)?,
+        TexOpener::Env(_) => text.rfind("\\end")?,
+    };
+    let (body, close) = (text.get(..close_at)?, &text[close_at..]);
+    // An odd run of backslashes before the closer escapes it.
+    let escaped = body.bytes().rev().take_while(|c| *c == b'\\').count() % 2 == 1;
+    if escaped || closes(close) != Some(close.len()) || tex_has_closer(body, |rest| closes(rest).is_some()) {
+        return None;
+    }
+    let body = tex_without_numbers(body);
+    Some(match opener {
+        TexOpener::Env(name @ ("align" | "align*" | "gather" | "gather*")) => {
+            let name = if name == "gather*" { "gather" } else { name };
+            format!("\\begin{{{name}}}{body}\\end{{{name}}}")
+        }
+        _ => body.trim().to_string(),
+    })
+}
+
+/// `line` without its `%` comment: the first `%` that is not a control
+/// symbol (`\%`).
+fn tex_uncommented(line: &str) -> &str {
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'%' => return &line[..i],
+            _ => i += 1,
+        }
+    }
+    line
+}
+
+/// Whether `text` contains a closer outside a control symbol: `\$$` is a
+/// dollar and a `$`, and `\\]` is a line break and a `]`.
+fn tex_has_closer(text: &str, closes: impl Fn(&str) -> bool) -> bool {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if closes(&text[i..]) {
+            return true;
+        }
+        i += if b[i] == b'\\' { 2 } else { 1 };
+        while i < b.len() && !text.is_char_boundary(i) {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// TeX `body` without `\label{…}`, `\tag{…}`, `\tag*{…}`, `\nonumber` and
+/// `\notag`. Keep the source from the first unclosed metadata group on.
+fn tex_without_numbers(body: &str) -> String {
+    let b = body.as_bytes();
+    let mut out = String::with_capacity(body.len());
+    let mut i = 0;
+    let mut kept = 0;
+    let mut control_word = false;
+    while i < b.len() {
+        if b[i] != b'\\' {
+            if i == kept && control_word && b[i].is_ascii_alphabetic() {
+                out.push(' ');
+            }
+            control_word = false;
+            i += 1;
+            continue;
+        }
+        let name_end = (i + 1..b.len()).find(|&k| !b[k].is_ascii_alphabetic()).unwrap_or(b.len());
+        let name = &body[i + 1..name_end];
+        let past = match name {
+            "nonumber" | "notag" => Some(name_end),
+            "label" | "tag" => {
+                let mut k = name_end;
+                if name == "tag" && b.get(k) == Some(&b'*') {
+                    k += 1;
+                }
+                while matches!(b.get(k), Some(b' ' | b'\t' | b'\n')) {
+                    k += 1;
+                }
+                if b.get(k) == Some(&b'{') {
+                    // An unclosed group has already scanned the rest of the block.
+                    let Some(end) = brace_group_end(b, k) else { break };
+                    Some(end)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        match past {
+            Some(past) => {
+                out.push_str(&body[kept..i]);
+                i = past;
+                kept = past;
+            }
+            // A control symbol is its `\` and one character: `\\label` is a
+            // line break, then the word.
+            None => {
+                control_word = name_end != i + 1;
+                i = if control_word { name_end } else { i + 2 };
+            }
+        }
+    }
+    out.push_str(&body[kept.min(body.len())..]);
+    out
+}
+
+/// The offset past the brace group opening at `at`, or `None` if unclosed.
+fn brace_group_end(b: &[u8], at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = at;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Blank rows to leave after `line` — `layout.line_spacing`, minus the places
 /// where air reads as damage rather than as breathing room.
 fn spacer_rows(spacing: usize, doc: &BufferState, line: usize, n: usize) -> usize {
@@ -1242,10 +1414,17 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, tex: TexCo
         other => other,
     };
 
-    // A TeX line has no Markdown inline spans to scan (nothing conceals in
-    // TeX), and its own highlighter needs the state entering it.
+    // A TeX line has no Markdown inline spans: its inline math is all that
+    // conceals in TeX, and none on a display block's line, which is laid
+    // out whole or shown raw. Its highlighter needs the state entering it.
     let is_tex = doc.buffer.syntax == Syntax::Tex;
-    let inline = if block.allows_inline() && !is_tex {
+    let inline = if is_tex {
+        if block == BlockKind::MathBlock {
+            Vec::new()
+        } else {
+            crate::render::tex::math_spans(&source, tex)
+        }
+    } else if block.allows_inline() {
         markdown::inline::scan_styled(&source, &cfg.markdown)
     } else {
         Vec::new()
@@ -1266,9 +1445,14 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, tex: TexCo
     let guides = guides_for(&source, &block, cfg.editor.tab_width);
     indent::apply(&mut styled, &guides, &app.theme, &cfg.glyphs);
 
+    // A TeX display block's lines are drawn as one laid-out block or shown
+    // as their source (`tex_display_of`): no line of one conceals by itself,
+    // as a Markdown `$$` line does, since a line of `align` or an unclosed
+    // region read alone is not maths. A paragraph has no ops of its own.
+    let conceal_as = if is_tex { &BlockKind::Paragraph } else { &block };
     let cmap = ConcealMap::build(
         &source,
-        &block,
+        conceal_as,
         &inline,
         &ConcealCtx {
             glyphs: &cfg.glyphs,
@@ -2023,6 +2207,75 @@ mod tests {
         drop(cache);
         assert_eq!(sync(&mut app), builds, "and settles there");
     }
+
+    /// The TeX a TeX display block lays out: delimiters off (`align` and
+    /// `gather` kept as environments), comments, labels, tags and
+    /// `\nonumber` gone; `None` for what is not one block.
+    #[test]
+    fn tex_display_of_strips_delimiters_and_numbers() {
+        let of = |lines: &[&str]| super::tex_display_of(lines);
+        assert_eq!(of(&["$$", "x^2", "$$"]).as_deref(), Some("x^2"));
+        assert_eq!(of(&["  \\[ \\frac{a}{b} \\]"]).as_deref(), Some("\\frac{a}{b}"));
+        assert_eq!(
+            of(&["\\begin{equation}", "  E = mc^2 \\label{eq:e} % energy", "\\end{equation}"]).as_deref(),
+            Some("E = mc^2")
+        );
+        assert_eq!(of(&["\\begin{equation*} a \\tag*{x} \\end{equation*}"]).as_deref(), Some("a"));
+        assert_eq!(
+            of(&["\\begin{align}", "a &= b \\tag{1} \\\\", "c &= d \\nonumber", "\\end{align}"]).as_deref(),
+            Some("\\begin{align}\na &= b  \\\\\nc &= d \n\\end{align}")
+        );
+        assert_eq!(of(&["\\begin{gather*}", "a \\notag", "\\end{gather*}"]).as_deref(), Some("\\begin{gather}\na \n\\end{gather}"));
+        // `\%` is a percent sign, `\\label` a line break and a word.
+        assert_eq!(of(&["\\[ 50\\% \\\\label \\]"]).as_deref(), Some("50\\% \\\\label"));
+        // Not one block: text after the closer, another closer inside, an
+        // escaped closer, an unclosed label.
+        assert_eq!(of(&["\\[", "x", "\\] and so"]), None);
+        assert_eq!(of(&["\\[ a \\]", "\\[ b \\]"]), None);
+        assert_eq!(of(&["$$", "x \\$$"]), None);
+        assert_eq!(of(&["\\[ a \\label{x \\]"]).as_deref(), Some("a \\label{x"));
+    }
+
+    #[test]
+    fn tex_display_of_keeps_control_words_separate_from_following_letters() {
+        for metadata in [r"\label{eq:a}", r"\tag{A}", r"\tag*{A}", r"\nonumber\label{eq:a}", r"\notag\tag{A}"] {
+            let line = format!(r"\[\alpha{metadata}x\]");
+            let body = super::tex_display_of(&[&line]).unwrap();
+            assert_eq!(crate::render::math::layout(&body, 80).unwrap(), ["αx"], "{line}");
+        }
+    }
+
+    #[test]
+    fn tex_display_of_accepts_spaced_environment_delimiters() {
+        let of = |lines: &[&str]| super::tex_display_of(lines);
+        assert_eq!(of(&[r"\begin {equation}", "x^2", r"\end{equation}"]).as_deref(), Some("x^2"));
+        assert_eq!(of(&[r"\begin{equation}", "x^2", r"\end {equation}"]).as_deref(), Some("x^2"));
+        assert_eq!(
+            of(&["\\begin\t{align} a &= b \\end {align}"]).as_deref(),
+            Some(r"\begin{align} a &= b \end{align}")
+        );
+        assert_eq!(of(&[r"\begin{equation} a \end {equation}", r"\begin{equation} b \end{equation}"]), None);
+    }
+
+    #[test]
+    fn tex_display_of_handles_many_unclosed_labels_quickly() {
+        let body = r"\label{".repeat(20_000);
+        let start = std::time::Instant::now();
+        assert_eq!(super::tex_display_of(&[r"\[", &body, r"\]"]).as_deref(), Some(body.as_str()));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn tex_display_of_removes_metadata_with_arguments_on_the_next_line() {
+        assert_eq!(
+            super::tex_display_of(&[r"\[", r"x^2 \label", "  {eq:x}", r"\tag*", "\t{A}", r"\]"]).as_deref(),
+            Some("x^2")
+        );
+    }
+
+    #[test]
+    fn tex_display_of_drops_the_line_ending_after_a_comment() {
+        let body = super::tex_display_of(&[r"\[\text{inter% comment", r"national}\]"]).unwrap();
+        assert_eq!(crate::render::math::layout(&body, 80).unwrap(), ["international"]);
+    }
 }
-
-

@@ -14,7 +14,7 @@
 
 use std::ops::Range;
 
-use crate::render::markdown::block::{BlockCache, BlockKind, Open};
+use crate::render::markdown::block::{BlockCache, BlockKind};
 use crate::text::fold::Folds;
 
 /// Line ranges that take zero rows: sorted, disjoint, never touching.
@@ -191,7 +191,7 @@ fn opens_math(blocks: &BlockCache, line: usize) -> bool {
 
 /// Whether a display block is open entering `line`.
 fn in_open_math(blocks: &BlockCache, line: usize) -> bool {
-    matches!(blocks.carry[line].open, Open::InMath)
+    blocks.carry[line].open.in_math()
 }
 
 /// Whether a display block is still open leaving `line`. The carry entering

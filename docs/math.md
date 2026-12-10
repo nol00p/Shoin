@@ -125,6 +125,9 @@ inside the layout in its one-line form. Turning math off keeps every `$` as
 text; turning concealment off (`layout.conceal = false`, `:set conceal off`
 or `<leader>c`) shows every line raw.
 
+In `.tex` files math is drawn too, with TeX's own delimiters and
+environments: see [TeX files](tex.md#math).
+
 ## The setting
 
 Math is on by default. The setting is `math` under `[markdown]`, which the

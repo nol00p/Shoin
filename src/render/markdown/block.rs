@@ -103,6 +103,18 @@ pub enum Open {
     Tex(crate::render::tex::TexCont),
 }
 
+impl Open {
+    /// Whether a display math block is open: Markdown's `$$`, or a TeX
+    /// display region whose lines are drawn ([`tex_draws`]).
+    pub fn in_math(&self) -> bool {
+        match self {
+            Open::InMath => true,
+            Open::Tex(cont) => tex_draws(*cont),
+            _ => false,
+        }
+    }
+}
+
 /// The list items open above a line, outermost first, as (marker column, text
 /// column) pairs, with marker columns strictly increasing.
 ///
@@ -246,8 +258,9 @@ pub struct BlockCache {
     /// rebuild too.
     pub tab_width: usize,
     /// Whether the buffer was TeX when the cache was built. A TeX buffer has
-    /// no Markdown structure: every line is [`BlockKind::Blank`] or
-    /// [`BlockKind::Paragraph`] ([`classify_in`]). `:saveas` across `.tex`
+    /// no Markdown structure: every line is [`BlockKind::Blank`],
+    /// [`BlockKind::Paragraph`] or a TeX display block's
+    /// [`BlockKind::MathBlock`] ([`classify_in`]). `:saveas` across `.tex`
     /// means a rebuild.
     pub tex: bool,
     /// Whether a display math block is still open leaving the last line: the
@@ -318,7 +331,7 @@ impl BlockCache {
             math,
             tab_width,
             tex,
-            math_open_at_end: matches!(cur.open, Open::InMath),
+            math_open_at_end: cur.open.in_math(),
             closed_math: Default::default(),
             closed_mermaid: Default::default(),
             generation: next_generation(),
@@ -458,7 +471,7 @@ impl BlockCache {
             // Leaving the last line: the state no entry holds. A scan that
             // stops earlier left the lines below as they were, so it too.
             if i + 1 == n {
-                self.math_open_at_end = matches!(next.open, Open::InMath);
+                self.math_open_at_end = next.open.in_math();
             }
             cur = next;
             i += 1;
@@ -514,17 +527,28 @@ pub fn classify(line: &str, carry: &Carry, is_file_head: bool, math: bool, tab_w
 }
 
 /// [`classify`] for a buffer of either kind: a TeX buffer's (`tex`) lines
-/// carry no Markdown structure, so each is blank or a paragraph. That one
-/// rule is what turns off, in `.tex`, everything that reads the
-/// classification: list continuation and list verbs, headings and their
-/// folds, fences, tables, quotes, front matter, `$$` blocks and Mermaid
-/// previews. TeX's own math blocks come later (`local/tex-spec.md`, phase 2).
+/// carry no Markdown structure, so each is blank, a paragraph or a line of a
+/// TeX display math block. That one rule is what turns off, in `.tex`,
+/// everything that reads the classification: list continuation and list
+/// verbs, headings and their folds, fences, tables, quotes, front matter,
+/// `$$` blocks and Mermaid previews.
 ///
 /// What a TeX line does carry is the highlighter's state
 /// ([`crate::render::tex::next_cont`]): an open display math region, math or
 /// verbatim environment, as [`Open::Tex`]. The rescan in
 /// [`BlockCache::invalidate_from`] then stops where that state settles, as it
 /// does for a fence's lexer state.
+///
+/// A TeX display block (`local/tex-spec.md`, phase 2) is that same state
+/// read once more: every line entered inside a region [`tex_draws`] is a
+/// [`BlockKind::MathBlock`], and so is the line that opens one, when its
+/// opener (`$$`, `\[`, `\begin{equation}`, …) starts the line after blanks
+/// and is what the highlighter says the line leaves open, or closes there
+/// with nothing but blanks or a comment after it (`\[ x \]`). A region
+/// opened mid-line (`see \[`) leaves its lines math but opens no block, so
+/// `render::hidden::math_blocks` finds none there and they stay raw. The
+/// closer is the opener's own: `\]` closes `\[`, never `$$`, because the
+/// highlighter's state says which.
 pub fn classify_in(
     tex: bool,
     line: &str,
@@ -537,15 +561,97 @@ pub fn classify_in(
         return classify(line, carry, is_file_head, math, tab_width);
     }
     use crate::render::tex::{next_cont, TexCont};
-    let kind = if line.trim().is_empty() { BlockKind::Blank } else { BlockKind::Paragraph };
     let entering = match carry.open {
         Open::Tex(cont) => cont,
         _ => TexCont::None,
     };
-    match next_cont(line, entering) {
+    let next = next_cont(line, entering);
+    let kind = if tex_draws(entering) || (entering == TexCont::None && tex_opens_block(line, next)) {
+        BlockKind::MathBlock
+    } else if line.trim().is_empty() {
+        BlockKind::Blank
+    } else {
+        BlockKind::Paragraph
+    };
+    match next {
         TexCont::None => (kind, Carry::default()),
         open => (kind, Carry::from(Open::Tex(open))),
     }
+}
+
+/// The math environments a TeX buffer draws as display blocks. The rest of
+/// the highlighter's math environments (`multline`, `flalign`, `alignat`,
+/// `eqnarray`, `math`) stay raw: the layout has no form for them.
+pub(crate) const TEX_DRAWN_ENVS: &[&str] =
+    &["equation", "equation*", "align", "align*", "gather", "gather*", "displaymath"];
+
+/// Whether the lines of the TeX region `cont` are a display math block's:
+/// `$$…$$`, `\[…\]` and the environments in [`TEX_DRAWN_ENVS`].
+pub fn tex_draws(cont: crate::render::tex::TexCont) -> bool {
+    use crate::render::tex::TexCont;
+    match cont {
+        TexCont::DisplayDollars | TexCont::DisplayBracket => true,
+        _ => cont.math_env().is_some_and(|e| TEX_DRAWN_ENVS.contains(&e)),
+    }
+}
+
+/// A TeX display opener at the start of a line, after blanks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TexOpener {
+    Dollars,
+    Bracket,
+    /// `\begin{name}`, `name` one of [`TEX_DRAWN_ENVS`].
+    Env(&'static str),
+}
+
+impl TexOpener {
+    /// The opener after leading blanks, and its byte length.
+    pub(crate) fn of(line: &str) -> Option<(Self, usize)> {
+        let t = line.trim_start_matches([' ', '\t']);
+        if t.starts_with("$$") {
+            return Some((TexOpener::Dollars, 2));
+        }
+        if t.starts_with("\\[") {
+            return Some((TexOpener::Bracket, 2));
+        }
+        let arg = t.strip_prefix("\\begin")?;
+        let (range, past) = crate::render::tex::env_arg(arg.as_bytes(), 0)?;
+        let name = &arg[range];
+        let env = TEX_DRAWN_ENVS.iter().copied().find(|e| *e == name)?;
+        Some((TexOpener::Env(env), "\\begin".len() + past))
+    }
+
+    /// Whether `cont` is the region this opener opens.
+    fn opens(self, cont: crate::render::tex::TexCont) -> bool {
+        use crate::render::tex::TexCont;
+        match self {
+            TexOpener::Dollars => cont == TexCont::DisplayDollars,
+            TexOpener::Bracket => cont == TexCont::DisplayBracket,
+            TexOpener::Env(name) => cont.math_env() == Some(name),
+        }
+    }
+}
+
+/// Whether a TeX line entered in body text, leaving the highlighter in
+/// `next`, opens a display block: it starts with an opener, and either the
+/// region it opens is still open leaving it, or it closes on this line with
+/// only blanks or a `%` comment after the closer.
+fn tex_opens_block(line: &str, next: crate::render::tex::TexCont) -> bool {
+    use crate::render::tex::{scan, Class, TexCont};
+    let Some((opener, _)) = TexOpener::of(line) else { return false };
+    if next != TexCont::None {
+        return opener.opens(next);
+    }
+    // Closed on this line: the math token the opener starts runs to its
+    // closer, and what follows must not be text.
+    let lead = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let (scanned, _) = scan(line, TexCont::None);
+    let Some(math) = scanned.tokens.iter().find(|t| t.range.start == lead && t.class == Class::Math) else {
+        return false;
+    };
+    let rest: String = line.chars().skip(math.range.end).collect();
+    let rest = rest.trim();
+    rest.is_empty() || rest.starts_with('%')
 }
 
 /// `classify` for one line, given the block it is inside and the column
@@ -1517,11 +1623,77 @@ mod tests {
         let v = Open::Tex(TexCont::Verbatim(0));
         let m = Open::Tex(TexCont::DisplayDollars);
         assert_eq!(open, [Open::None, Open::None, v.clone(), v.clone(), v, Open::None, m.clone(), m, Open::None, Open::None]);
-        for k in &c.kinds {
-            assert!(matches!(k, BlockKind::Paragraph | BlockKind::Blank), "{k:?}");
+        for (i, k) in c.kinds.iter().enumerate() {
+            let want = if (5..8).contains(&i) { "MathBlock" } else { "Paragraph or Blank" };
+            assert!(
+                matches!((k, want), (BlockKind::MathBlock, "MathBlock") | (BlockKind::Paragraph | BlockKind::Blank, "Paragraph or Blank")),
+                "line {i}: {k:?}"
+            );
         }
         assert!(c.carry.iter().all(|c| !c.in_list()));
-        assert!(!c.math_open_at_end, "TeX math is not a Markdown math block");
+        assert!(!c.math_open_at_end);
+    }
+
+    /// The kinds of a TeX buffer's lines, `M` for a display math line, `.`
+    /// for anything else, and the display blocks found in them.
+    fn tex_kinds(text: &str) -> (String, Vec<std::ops::Range<usize>>) {
+        let c = BlockCache::build(&tex_buf(text), true, 4);
+        let kinds = c.kinds.iter().map(|k| if *k == BlockKind::MathBlock { 'M' } else { '.' }).collect();
+        (kinds, crate::render::hidden::math_blocks(&c).to_vec())
+    }
+
+    /// Each opener at the start of a line opens a display block that its own
+    /// closer ends, over several lines or on one.
+    #[test]
+    fn tex_display_blocks_open_and_close_with_their_own_delimiters() {
+        for (open, close) in [
+            ("$$", "$$"),
+            ("\\[", "\\]"),
+            ("\\begin{equation}", "\\end{equation}"),
+            ("\\begin {equation}", "\\end\t{equation}"),
+            ("\\begin{equation*}", "\\end{equation*}"),
+            ("\\begin{align}", "\\end{align}"),
+            ("\\begin{align*}", "\\end{align*}"),
+            ("\\begin{gather}", "\\end{gather}"),
+            ("\\begin{gather*}", "\\end{gather*}"),
+            ("\\begin{displaymath}", "\\end{displaymath}"),
+        ] {
+            let (k, b) = tex_kinds(&format!("a\n  {open}\n  x \\\\ y\n  {close}\nb\n"));
+            assert_eq!((k.as_str(), b), (".MMM..", vec![std::ops::Range { start: 1, end: 4 }]), "{open}");
+            let (k, b) = tex_kinds(&format!("a\n{open} x {close}\n{open} x {close} % c\nb\n"));
+            assert_eq!((k.as_str(), b.as_slice()), (".MM..", &[1..2, 2..3][..]), "{open} one line");
+            // Text after the closer: a paragraph that holds math.
+            let (k, b) = tex_kinds(&format!("{open} x {close} and so\n"));
+            assert_eq!((k.as_str(), b.len()), ("..", 0), "{open} then text");
+        }
+    }
+
+    /// A closer of another kind does not close a block: `$$` inside `\[`
+    /// is not its end, nor `\end{align}` an equation's. Unclosed, the block
+    /// runs on as the highlighter's region does, and no block is found.
+    #[test]
+    fn a_tex_block_closes_only_with_its_own_closer() {
+        let (k, b) = tex_kinds("\\[\nx\n$$\ny\n\\]\nz\n");
+        assert_eq!((k.as_str(), b), ("MMMMM..", vec![std::ops::Range { start: 0, end: 5 }]));
+        let (k, b) = tex_kinds("\\begin{equation}\nx\n\\end{align}\n\\end{equation}\n");
+        assert_eq!((k.as_str(), b), ("MMMM.", vec![std::ops::Range { start: 0, end: 4 }]));
+        let (k, b) = tex_kinds("$$\nx\n\\]\n\nmore\n");
+        assert_eq!((k.as_str(), b.len()), ("MMMMMM", 0), "unclosed: to the end, and no block");
+    }
+
+    /// What opens no block: an opener after text, an environment the layout
+    /// has no form for, and anything in verbatim. Lines of a region opened
+    /// mid-line are math, but in no block.
+    #[test]
+    fn tex_lines_that_open_no_block() {
+        let (k, b) = tex_kinds("see \\[\nx\n\\]\nz\n");
+        assert_eq!((k.as_str(), b.len()), (".MM..", 0));
+        let (k, b) = tex_kinds("\\begin{multline}\na\n\\end{multline}\n");
+        assert_eq!((k.as_str(), b.len()), ("....", 0));
+        let (k, b) = tex_kinds("\\begin{verbatim}\n\\[\nx\n\\]\n\\end{verbatim}\n");
+        assert_eq!((k.as_str(), b.len()), ("......", 0));
+        let (k, b) = tex_kinds("% \\[\nx\n");
+        assert_eq!((k.as_str(), b.len()), ("...", 0));
     }
 
     /// Body edits in a TeX file rescan a line or two; opening a verbatim

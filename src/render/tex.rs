@@ -78,6 +78,17 @@ pub enum TexCont {
     Verbatim(u8),
 }
 
+impl TexCont {
+    /// The math environment this state is inside, by name: `"align*"` for
+    /// [`TexCont::MathEnv`] of `align*`. `None` for any other state.
+    pub fn math_env(self) -> Option<&'static str> {
+        match self {
+            TexCont::MathEnv(k) => MATH_ENVS.get(usize::from(k)).copied(),
+            _ => None,
+        }
+    }
+}
+
 /// What a run of characters is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -136,7 +147,6 @@ pub fn scan(line: &str, cont: TexCont) -> (Scanned, TexCont) {
 /// A line starting with a display opener after spaces or tabs yields no spans.
 /// A line entering inside a math or verbatim region also yields no spans,
 /// even if that line closes the region.
-#[allow(dead_code, reason = "The TeX display-math track wires this into the render cache")]
 pub fn math_spans(line: &str, entering: TexCont) -> Vec<InlineSpan> {
     let mut spans = Vec::new();
     if entering != TexCont::None || !line.bytes().any(|b| matches!(b, b'\\' | b'$')) {
@@ -224,6 +234,22 @@ impl Closer {
     }
 }
 
+/// The brace argument of `\begin`/`\end` ending at `i`: `{name}`, no
+/// nesting, after any spaces or tabs (TeX skips them after a control
+/// word, so `\end {x}` is `\end{x}`). The name's range and the offset
+/// past the `}`.
+pub(super) fn env_arg(b: &[u8], mut i: usize) -> Option<(Range<usize>, usize)> {
+    while matches!(b.get(i), Some(b' ' | b'\t')) {
+        i += 1;
+    }
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    let rest = &b[i + 1..];
+    let close = rest.iter().position(|&c| c == b'}' || c == b'{' || c == b'\\' || c == b'%')?;
+    (rest[close] == b'}').then(|| (i + 1..i + 1 + close, i + close + 2))
+}
+
 /// One pass over one line, in BYTE offsets (every character it looks for is
 /// ASCII, and a UTF-8 continuation byte never equals one; a `\verb`
 /// delimiter, which may not be ASCII, is matched as a whole `char`). Tokens
@@ -269,27 +295,11 @@ impl<'a, 'o> Scanner<'a, 'o> {
         i
     }
 
-    /// The brace argument of `\begin`/`\end` ending at `i`: `{name}`, no
-    /// nesting, after any spaces or tabs (TeX skips them after a control
-    /// word, so `\end {x}` is `\end{x}`). The name's range and the offset
-    /// past the `}`.
-    fn env_arg(&self, mut i: usize) -> Option<(Range<usize>, usize)> {
-        while matches!(self.b.get(i), Some(b' ' | b'\t')) {
-            i += 1;
-        }
-        if self.b.get(i) != Some(&b'{') {
-            return None;
-        }
-        let rest = &self.b[i + 1..];
-        let close = rest.iter().position(|&c| c == b'}' || c == b'{' || c == b'\\' || c == b'%')?;
-        (rest[close] == b'}').then(|| (i + 1..i + 1 + close, i + close + 2))
-    }
-
     /// Emit `\begin` or `\end` at `at` (the command ending at `cmd_end`) and
     /// its argument: the offset past it and the environment's name.
     fn begin_end(&mut self, at: usize, cmd_end: usize) -> (usize, Option<&'a str>) {
         self.emit(at..cmd_end, Class::Command);
-        let Some((name, past)) = self.env_arg(cmd_end) else {
+        let Some((name, past)) = env_arg(self.b, cmd_end) else {
             return (cmd_end, None);
         };
         self.emit(name.start - 1..name.start, Class::Punct);
@@ -304,7 +314,7 @@ impl<'a, 'o> Scanner<'a, 'o> {
         if !self.b[at..].starts_with(b"\\end") || self.name_end(at + 1) != at + 4 {
             return None;
         }
-        let (arg, past) = self.env_arg(at + 4)?;
+        let (arg, past) = env_arg(self.b, at + 4)?;
         (&self.b[arg] == name.as_bytes()).then_some(past)
     }
 
@@ -441,7 +451,7 @@ impl<'a, 'o> Scanner<'a, 'o> {
                         }
                         b"begin" => {
                             let at = i;
-                            let arg = self.env_arg(name_end);
+                            let arg = env_arg(self.b, name_end);
                             let env = arg.as_ref().and_then(|(r, _)| std::str::from_utf8(&self.b[r.clone()]).ok());
                             if let Some(k) = env.and_then(|e| MATH_ENVS.iter().position(|m| *m == e)) {
                                 let past = arg.map_or(name_end, |(_, past)| past);

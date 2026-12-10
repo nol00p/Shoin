@@ -30,8 +30,9 @@ take.
   each brace, as in Neovim.
 - `:w`, `:saveas`, splits, buffers, the file tree and the finder.
 - `gx` opens the URL under the cursor, in `\url{…}` and `\href{…}` too.
-- `shoin -p paper.tex` prints the file highlighted on a terminal, and as it
-  is when piped. `shoin -R paper.tex` opens it read-only.
+- `shoin -p paper.tex` prints the file highlighted, with its math drawn, on
+  a terminal, and as it is when piped. `shoin -R paper.tex` opens it
+  read-only.
 - With `editor.auto_pair` on, brackets and `"` pair as usual, but `` ` ``
   and `'` do not: TeX quotes are ``` ``like this'' ```.
 
@@ -51,9 +52,39 @@ Markdown structure, so a `.tex` file has none of them, and nothing to fold.
 
 ## Math
 
-Math is highlighted as source and not drawn yet: `$\alpha$` shows as
-`$\alpha$` everywhere, on the cursor's line or off it. Drawing it the way
-[Math](math.md) draws it in Markdown is planned.
+Math is drawn the way [Math](math.md) draws it in Markdown: off the
+cursor's line it shows as Unicode or laid out over several rows, and on the
+cursor's line it shows its TeX, so you edit what is in the file.
+
+- Inline math, `$…$` and `\(…\)`, turns into its one-line Unicode form:
+  `$\alpha^2$` shows as `α²`.
+- Display math is laid out over several rows, centred in the column:
+  `$$…$$`, `\[…\]`, and the `equation`, `equation*`, `align`, `align*`,
+  `gather`, `gather*` and `displaymath` environments. The block opens on a
+  line that starts with its opener, after any blanks.
+- With the cursor on any line of a display block, the whole block shows its
+  TeX, from `\begin{equation}` to `\end{equation}`. `j`, `k`, a click and a
+  search reach into a block as they do in Markdown.
+- `\label{…}`, `\tag{…}`, `\nonumber` and `\notag` are not drawn: equation
+  numbers are what TeX prints, not part of the maths. `%` comments are not
+  drawn either.
+
+```text
+\begin{align}
+  a &= b + c \label{eq:a} \\
+  d &= \alpha \beta \nonumber
+\end{align}
+
+a = b + c
+d = αβ
+```
+
+Concealment is the switch: `:set conceal off`, `<leader>c` or
+`layout.conceal = false` shows every line as written. `[markdown] math` is
+about Markdown and does not apply to `.tex` files.
+
+`shoin -p paper.tex` prints the math drawn on a terminal, and the file as it
+is when piped. `shoin -R paper.tex` shows it drawn everywhere.
 
 ## Details
 
@@ -76,8 +107,23 @@ Math is highlighted as source and not drawn yet: `$\alpha$` shows as
 - A `comment` block ends only at a line that holds `\end{comment}` alone, as
   the comment package requires. The other verbatim environments end at their
   `\end` anywhere on a line.
-- `\end {equation}`, with blanks before the brace, closes like
-  `\end{equation}`. `\verb` takes any delimiter but a blank or a letter,
-  `\verb§…§` too.
+- Display environments allow blanks before the braces in their delimiters,
+  as in `\begin {equation}` and `\end {equation}`.
+- `\verb` takes any delimiter but a blank or a letter, `\verb§…§` too.
 - A title is bold up to its closing brace on the same line.
 - The tree shows `.tex` files with the same icon as `.txt`.
+- Math that is not laid out shows as its TeX: a display block wider than
+  the column, one with no closer, one whose closer has text after it on its
+  line (`\] and so`), and the environments the layout has no form for
+  (`multline`, `flalign`, `alignat`, `eqnarray`). Commands the layout does
+  not know, and your own `\newcommand` macros, are kept as written.
+- A line that starts with display math and has text after its closer
+  (`\[x\] and $y$`) shows as TeX, inline math on it included. So does the
+  rest of a line that closes a display block.
+- A display opener after text on its line (`see \[x\] here`) is drawn
+  inline, as `$$x$$` is in a Markdown paragraph. One left open there
+  (`see \[`) leaves the lines below it as TeX. An environment after text
+  (`see \begin{equation}`) is not drawn.
+- An unclosed display block shows as TeX to the end of the file, where its
+  colour runs too; nothing below it is hidden.
+- Nothing inside verbatim, or after a `%`, is math.

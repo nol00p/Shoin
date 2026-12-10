@@ -85,6 +85,7 @@ const TEX_DOCS: &[&str] = &[
     "$$ open\nmore\n\n\\section*[s]{T} % c\n\\begin{lstlisting}[language=C]\nint x; // %\n\\end{lstlisting}\n\\begin{minted}{python}\nx = 1\n\\end{minted}\n\\begin{comment}\nhidden\n\\end{comment}\n$unclosed\n\\verb|open\n\\begin{equation}\nE\n\\end{equation}\n",
     "",
     "é \\section{ü} ç % ö\n日本語 $x$ 🙂\n\\begin{verbatim*}\n\t\\x\n\\end{verbatim*}",
+    "intro\n\\[\n\\frac{a}{b} \\label{x}\n\\]\n\\begin{equation}\nE = mc^2 \\tag{1} % c\n\\end{equation}\n\\begin{align}\na &= b \\\\\nc &= d \\nonumber\n\\end{align}\n\\begin{gather*}\nx\n\\end{gather*}\n  $$ \\sqrt{2} $$\n\\[ y \\] and so\nsee \\[\nz\n\\]\n\\begin{equation*}\nopen\n",
     "\\begin{lstlisting}[escapeinside={$$}{@@}]\nx $ y\n\\end{lstlisting}\n\\[\\hbox{\\verb|%|}\\]\n\\begin {equation}\nE\n\\end {equation}\n\\begin{comment}\nThe marker is \\end{comment}, not this.\n$$\n  \\end{comment}\n\\verb§a%b§ \\emph{n}\n\\section[Short {]} t]{Long}\n",
 ];
 
@@ -106,6 +107,12 @@ const TEX_PASTES: &[&str] = &[
     "\\section{",
     "{}",
     "$",
+    "\\begin{equation}\n",
+    "\\end{equation}\n",
+    "\\begin{gather*}\n",
+    "\\label{x}",
+    "\\tag{1}",
+    "\\[ x^2 \\]\n",
 ];
 
 /// Pattern atoms for [`DOCS`].
@@ -557,11 +564,11 @@ fn tex_styles_invariant(app: &App) -> Result<(), String> {
 /// laid-out line, and the row index maps every row to a line, in order, with
 /// every line's rows where `line_rows` says.
 fn math_invariants(app: &App) -> Result<(), String> {
-    let markdown = app.buffer.syntax == crate::text::buffer::Syntax::Markdown;
+    let draws = app.buffer.syntax.draws_math();
     let fresh = app.blocks.revision == app.buffer.revision;
     let a = &app.active;
     let blocks = crate::render::hidden::math_blocks(&app.blocks).to_vec();
-    if fresh && markdown && app.config.layout.conceal && !app.view {
+    if fresh && draws && app.config.layout.conceal && !app.view {
         for b in &blocks {
             let touches = a.start < b.end && a.end >= b.start;
             if touches && (a.start > b.start || a.end + 1 < b.end) {
