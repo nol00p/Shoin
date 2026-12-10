@@ -142,17 +142,18 @@ fn a_rename_across_tex_changes_the_kind() {
 }
 
 /// Off the cursor's line, with concealment on, Markdown still shows as
-/// written: no heading, no bold, no list, no embed, no `$$` block.
+/// written: no heading, no bold, no list, no embed. (`$$` is TeX's too:
+/// `tex_math_tests`.)
 #[test]
 fn markdown_stays_raw_in_tex() {
     let d = Dir::new("raw");
     std::fs::write(d.0.join("other.md"), "EMBEDDED BODY\n").unwrap();
-    let body = "\\documentclass{article}\n# Heading\n**x** and _y_\n- item\n![[other]]\n$$\na^2\n$$\n";
+    let body = "\\documentclass{article}\n# Heading\n**x** and _y_\n- item\n![[other]]\n";
     let mut app = open(&d, "p.tex", body);
     app.run_command("embed full");
     let rows = screen(&mut app);
     let all = rows.join("\n");
-    for raw in ["# Heading", "**x** and _y_", "- item", "![[other]]", "$$", "a^2"] {
+    for raw in ["# Heading", "**x** and _y_", "- item", "![[other]]"] {
         assert!(rows.iter().any(|r| r.contains(raw)), "{raw:?} not shown raw:\n{all}");
     }
     assert!(!all.contains("EMBEDDED BODY"), "the embed expanded:\n{all}");

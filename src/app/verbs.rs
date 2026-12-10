@@ -271,7 +271,7 @@ impl App {
         }
         let mut set = ActiveSet::compute(&self.mode, &self.buffer.cursor, anchor);
         let fresh = self.blocks.revision == self.buffer.revision;
-        let laid_out = self.config.layout.conceal && self.buffer.syntax == crate::text::buffer::Syntax::Markdown;
+        let laid_out = self.config.layout.conceal && self.buffer.syntax.draws_math();
         if fresh && laid_out {
             if let Some(last) = self.substitute_match_last_line() {
                 set.end = set.end.max(last);

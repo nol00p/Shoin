@@ -77,6 +77,17 @@ pub enum TexCont {
     Verbatim(u8),
 }
 
+impl TexCont {
+    /// The math environment this state is inside, by name: `"align*"` for
+    /// [`TexCont::MathEnv`] of `align*`. `None` for any other state.
+    pub fn math_env(self) -> Option<&'static str> {
+        match self {
+            TexCont::MathEnv(k) => MATH_ENVS.get(usize::from(k)).copied(),
+            _ => None,
+        }
+    }
+}
+
 /// What a run of characters is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
