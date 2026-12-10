@@ -97,6 +97,9 @@ pub struct LineEntry {
     /// last computed. Kept while the block is shown raw, so leaving it costs
     /// nothing when it did not change.
     math: Option<MathLayout>,
+    /// How a long line is drawn when no overlay is on it, kept for the next
+    /// frame (`frame::display_line_of`).
+    pub(crate) shown: crate::render::frame::ShownMemo,
 }
 
 /// A display math block laid out over several rows (`render::math::layout`).
@@ -1559,6 +1562,7 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, tex: TexCo
         embed_diagrams,
         id: 0,
         math: None,
+        shown: Default::default(),
     }
 }
 

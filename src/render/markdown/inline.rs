@@ -107,12 +107,17 @@ fn styled_into(chars: &[char], spans: Vec<InlineSpan>, in_link: bool, cfg: &Mark
         out.push(sp);
         if let Some(keep) = keep {
             let off = body.start;
-            let held: Vec<InlineSpan> = scan_chars(&chars[body], cfg)
-                .into_iter()
-                .filter(|s| keep(s.kind))
-                .map(|s| s.shifted(off))
-                .collect();
-            styled_into(chars, held, in_link || link, cfg, out);
+            let atoms = tight(&chars[body.clone()], cfg);
+            // Emphasis keeps only links, which only the first pass finds: a
+            // body where it found none holds nothing more to read.
+            if link || atoms.iter().any(|s| keep(s.kind)) {
+                let held: Vec<InlineSpan> = loose(&chars[body], atoms, cfg)
+                    .into_iter()
+                    .filter(|s| keep(s.kind))
+                    .map(|s| s.shifted(off))
+                    .collect();
+                styled_into(chars, held, in_link || link, cfg, out);
+            }
         }
     }
 }
@@ -429,53 +434,63 @@ impl Gaps<'_> {
 /// A line's parentheses, matched once, so that closing the `(…)` after each
 /// `](` does not walk the rest of the line: a line of `[a](()` repeated took
 /// half a second.
+///
+/// Kept as sorted lists of positions rather than one entry per character: a
+/// 200 KB line of prose holds few of these, and tables as long as the line
+/// cost more to fill than all the lookups they answered.
 struct Parens {
-    /// For each unescaped `(`, its matching `)`.
+    /// Where each unescaped `(` or `)` is, in order.
+    parens: Vec<usize>,
+    /// For each entry of `parens` that is a `(`, the index in `parens` of its
+    /// matching `)`.
     pair: Vec<Option<usize>>,
-    /// The next unescaped `(` or `)` at or after each index.
-    next_paren: Vec<usize>,
-    /// The next unescaped whitespace at or after each index.
-    next_space: Vec<usize>,
-    /// The next `)` at or after each index, escaped or not.
-    next_close: Vec<usize>,
+    /// Where each unescaped whitespace character is, in order.
+    spaces: Vec<usize>,
+    /// Where each `)` is, escaped or not, in order.
+    closes: Vec<usize>,
 }
 
 impl Parens {
     fn new(chars: &[char]) -> Self {
-        let len = chars.len();
-        // The walks this replaces skip the character after any backslash.
-        let mut escaped = vec![false; len];
-        let mut k = 0;
-        while k < len {
-            if chars[k] == '\\' && k + 1 < len {
-                escaped[k + 1] = true;
-                k += 1;
-            }
-            k += 1;
-        }
-        let mut pair = vec![None; len];
+        let mut parens = Vec::new();
+        let mut pair = Vec::new();
+        let mut spaces = Vec::new();
+        let mut closes = Vec::new();
         let mut stack = Vec::new();
-        for k in 0..len {
-            match chars[k] {
-                '(' if !escaped[k] => stack.push(k),
-                ')' if !escaped[k] => {
-                    if let Some(o) = stack.pop() {
-                        pair[o] = Some(k);
-                    }
+        // The walks this replaces skip the character after any backslash.
+        let mut escaped = false;
+        for (k, &c) in chars.iter().enumerate() {
+            if c == ')' {
+                closes.push(k);
+            }
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match c {
+                '\\' => escaped = k + 1 < chars.len(),
+                '(' => {
+                    stack.push(parens.len());
+                    parens.push(k);
+                    pair.push(None);
                 }
+                ')' => {
+                    if let Some(o) = stack.pop() {
+                        pair[o] = Some(parens.len());
+                    }
+                    parens.push(k);
+                    pair.push(None);
+                }
+                c if c.is_whitespace() => spaces.push(k),
                 _ => {}
             }
         }
-        let mut next_paren = vec![len; len + 1];
-        let mut next_space = vec![len; len + 1];
-        let mut next_close = vec![len; len + 1];
-        for k in (0..len).rev() {
-            let c = chars[k];
-            next_paren[k] = if matches!(c, '(' | ')') && !escaped[k] { k } else { next_paren[k + 1] };
-            next_space[k] = if c.is_whitespace() && !escaped[k] { k } else { next_space[k + 1] };
-            next_close[k] = if c == ')' { k } else { next_close[k + 1] };
-        }
-        Parens { pair, next_paren, next_space, next_close }
+        Parens { parens, pair, spaces, closes }
+    }
+
+    /// The first of `positions` at or after `from`.
+    fn next(positions: &[usize], from: usize) -> Option<usize> {
+        positions.get(positions.partition_point(|&p| p < from)).copied()
     }
 
     /// The `)` that closes the `(…)` starting at `from`, as CommonMark finds
@@ -488,7 +503,7 @@ impl Parens {
         let from = from.min(chars.len());
         self.well_formed_close(chars, from)
             .or_else(|| self.balanced(chars, from))
-            .or_else(|| (self.next_close[from] < chars.len()).then_some(self.next_close[from]))
+            .or_else(|| Self::next(&self.closes, from))
     }
 
     /// `link_close`'s first try: `(url "title")` exactly.
@@ -504,7 +519,8 @@ impl Parens {
         let j = if chars.get(start) == Some(&'<') {
             dest_end(chars, start)?
         } else {
-            self.next_space[start].min(self.balanced(chars, start).unwrap_or(chars.len()))
+            let space = Self::next(&self.spaces, start).unwrap_or(chars.len());
+            space.min(self.balanced(chars, start).unwrap_or(chars.len()))
         };
         let mut j = skip_ws(j);
         if chars.get(j) != Some(&')') {
@@ -517,14 +533,14 @@ impl Parens {
     /// one not matched by a `(` at or after `from`. An unmatched `(` on the
     /// way means none: every `)` after it closes something after it.
     fn balanced(&self, chars: &[char], from: usize) -> Option<usize> {
-        let mut k = from;
+        let mut i = self.parens.partition_point(|&p| p < from);
         loop {
-            k = *self.next_paren.get(k)?;
-            match chars.get(k)? {
+            let k = *self.parens.get(i)?;
+            match chars[k] {
                 // Every group opened since `from` was jumped whole, so this
                 // `)` closes something before it.
                 ')' => return Some(k),
-                _ => k = self.pair[k]? + 1,
+                _ => i = self.pair[i]? + 1,
             }
         }
     }
@@ -964,17 +980,12 @@ fn angle_autolink_at(chars: &[char], i: usize) -> Option<InlineSpan> {
 /// block `base` style. Spans not fully inside the region are ignored. A link's
 /// or an emphasis's body is itself covered by the spans `scan_styled` lists
 /// after it.
-pub fn to_styled(
-    line: &str,
-    spans: &[InlineSpan],
-    base: &StyledSpan,
-    theme: &Theme,
-) -> Vec<StyledSpan> {
-    let len = line.chars().count();
+///
+/// The cover goes onto the end of `out`, for a line `len` chars long: a long
+/// line's is not built in one vector to be copied into another.
+pub fn to_styled(len: usize, spans: &[InlineSpan], base: &StyledSpan, theme: &Theme, out: &mut Vec<StyledSpan>) {
     let region = base.range.start..base.range.end.min(len);
-    let mut out = Vec::new();
-    cover(spans, region, base.style, false, theme, &mut out);
-    out
+    cover(spans, region, base.style, false, theme, out);
 }
 
 /// `to_styled` over `region` in the style `base`. The spans a link's text or
@@ -1111,6 +1122,13 @@ fn body_style(kind: Inline, base: Style, theme: &Theme) -> Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`to_styled`] over a whole line, into a vector of its own.
+    fn styled_line(line: &str, spans: &[InlineSpan], base: &StyledSpan, theme: &Theme) -> Vec<StyledSpan> {
+        let mut out = Vec::new();
+        to_styled(line.chars().count(), spans, base, theme, &mut out);
+        out
+    }
 
     fn md() -> MarkdownConfig {
         MarkdownConfig::default()
@@ -1411,7 +1429,7 @@ mod tests {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            let n = (seed % 16) as usize;
+            let n = (seed % 32) as usize;
             let mut chars = Vec::new();
             for _ in 0..n {
                 seed ^= seed << 13;
@@ -1661,7 +1679,7 @@ mod tests {
             ("==see [docs](u) now==", Inline::Highlight),
         ] {
             let base = StyledSpan { range: 0..line.chars().count(), style: Style::fg(theme.text) };
-            let out = to_styled(line, &scan_styled(line, &md()), &base, &theme);
+            let out = styled_line(line, &scan_styled(line, &md()), &base, &theme);
             let at = |s: &str| {
                 let c = line.find(s).unwrap();
                 out.iter().find(|p| p.range.contains(&c)).unwrap().style
@@ -1677,7 +1695,7 @@ mod tests {
         }
         let line = "**[docs](u)**";
         let base = StyledSpan { range: 0..13, style: Style::fg(theme.text) };
-        let out = to_styled(line, &scan_styled(line, &md()), &base, &theme);
+        let out = styled_line(line, &scan_styled(line, &md()), &base, &theme);
         assert_eq!(out.iter().map(|p| p.range.clone()).collect::<Vec<_>>(), [0..2, 2..3, 3..7, 7..11, 11..13]);
         assert!(out[2].style.attrs.bold == theme.bold_attr && out[2].style.fg == theme.link);
     }
@@ -1689,7 +1707,7 @@ mod tests {
         let line = "[a **b** ~~c~~](u)";
         let theme = Theme::default();
         let base = StyledSpan { range: 0..line.chars().count(), style: Style::fg(theme.text) };
-        let out = to_styled(line, &scan_styled(line, &md()), &base, &theme);
+        let out = styled_line(line, &scan_styled(line, &md()), &base, &theme);
         let at = |s: &str| {
             let c = line.find(s).unwrap();
             out.iter().find(|p| p.range.contains(&c)).unwrap().style
@@ -1962,7 +1980,7 @@ mod tests {
             let _ = span_at(&line, (seed % 24) as usize, &md());
             let theme = Theme::default();
             let base = StyledSpan { range: 0..len, style: Style::fg(theme.text) };
-            let out = to_styled(&line, &styled, &base, &theme);
+            let out = styled_line(&line, &styled, &base, &theme);
             let mut at = 0;
             for p in &out {
                 assert!(p.range.start == at && p.range.end > p.range.start, "{line:?}");
@@ -1980,7 +1998,7 @@ mod tests {
             range: 0..line.chars().count(),
             style: Style::fg(theme.text),
         };
-        let out = to_styled(line, &scan(line, &md()), &base, &theme);
+        let out = styled_line(line, &scan(line, &md()), &base, &theme);
         // Contiguous cover of the whole region.
         assert_eq!(out.first().unwrap().range.start, 0);
         assert_eq!(out.last().unwrap().range.end, line.chars().count());
