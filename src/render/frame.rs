@@ -4,7 +4,7 @@
 //! (block classification) and step 5 (inline), concealment in step 6 — all of
 //! which slot in where the row `Span` is currently built raw.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use ratatui::layout::{Alignment, Position, Rect};
@@ -2238,6 +2238,7 @@ fn icon_color(theme: &crate::render::theme::Theme, kind: IconKind) -> ThemeColor
 /// it. For an active or conceal-disabled line the text equals the source; for a
 /// concealed line the markers are gone and the spans are re-indexed onto the
 /// shorter string.
+#[derive(PartialEq)]
 struct DisplayLine {
     text: String,
     spans: Vec<StyledSpan>,
@@ -2248,12 +2249,26 @@ struct DisplayLine {
 pub(crate) struct Shown {
     line: DisplayLine,
     chars: Vec<char>,
+    charge: Option<ShownCharge>,
 }
 
 impl Shown {
-    fn new(line: DisplayLine) -> Rc<Self> {
+    fn new(line: DisplayLine) -> Self {
         let chars = line.text.chars().collect();
-        Rc::new(Shown { line, chars })
+        Self { line, chars, charge: None }
+    }
+}
+
+/// The heap allocations retained by one form. Shared forms hold one charge,
+/// released when the last reference goes away, including on entry rebuilds.
+struct ShownCharge {
+    used: Rc<Cell<usize>>,
+    bytes: usize,
+}
+
+impl Drop for ShownCharge {
+    fn drop(&mut self) {
+        self.used.set(self.used.get() - self.bytes);
     }
 }
 
@@ -2268,6 +2283,38 @@ pub(crate) struct ShownMemo {
     raw: OnceCell<Rc<Shown>>,
     concealed: OnceCell<Rc<Shown>>,
 }
+
+impl ShownMemo {
+    fn get_or_make(&self, concealed: bool, used: &Rc<Cell<usize>>, make: impl FnOnce() -> DisplayLine) -> Rc<Shown> {
+        let (slot, other) = if concealed { (&self.concealed, &self.raw) } else { (&self.raw, &self.concealed) };
+        if let Some(shown) = slot.get() {
+            return shown.clone();
+        }
+        let line = make();
+        if let Some(same) = other.get().filter(|other| other.line == line) {
+            let _ = slot.set(same.clone());
+            return same.clone();
+        }
+        let mut shown = Shown::new(line);
+        let bytes = shown.line.text.capacity()
+            + shown.line.spans.capacity() * size_of::<StyledSpan>()
+            + shown.chars.capacity() * size_of::<char>()
+            + size_of::<Shown>() + 2 * size_of::<usize>();
+        if bytes <= SHOWN_BUDGET - used.get() {
+            used.set(used.get() + bytes);
+            shown.charge = Some(ShownCharge { used: used.clone(), bytes });
+            let shown = Rc::new(shown);
+            let _ = slot.set(shown.clone());
+            return shown;
+        }
+        Rc::new(shown)
+    }
+}
+
+/// A document can keep 32 MiB of shown forms. That leaves room for both
+/// forms of the huge-paragraph benchmark while bounding the extra memory
+/// as more long lines scroll into view.
+const SHOWN_BUDGET: usize = 32 * 1024 * 1024;
 
 /// The shortest line, in bytes, whose [`ShownMemo`] is filled: a shorter one
 /// is drawn in microseconds, and keeping its forms would only cost memory.
@@ -2295,10 +2342,7 @@ fn display_line_of(
     // apply wherever that text is shown. `doc` is what tells the two apart when
     // the same document is open in several panes.
     let Some(entry) = cache.entry(line) else {
-        return Shown::new(DisplayLine {
-            text: String::new(),
-            spans: Vec::new(),
-        });
+        return Rc::new(Shown::new(DisplayLine { text: String::new(), spans: Vec::new() }));
     };
     let source = &entry.source;
     // Raw 1:1 when the line is active, when the user turned concealment off, or
@@ -2316,21 +2360,17 @@ fn display_line_of(
 
     if focus.is_none() && !spotlight && matches.is_empty() && substitute.is_none() && !selecting {
         let make = || {
-            Shown::new(if concealed {
+            if concealed {
                 let (text, spans) = entry.cmap.render(source, &entry.styled);
                 DisplayLine { text, spans }
             } else {
-                DisplayLine {
-                    text: source.clone(),
-                    spans: entry.styled.clone(),
-                }
-            })
+                DisplayLine { text: source.clone(), spans: entry.styled.clone() }
+            }
         };
         if source.len() < MEMO_BYTES {
-            return make();
+            return Rc::new(Shown::new(make()));
         }
-        let memo = if concealed { &entry.shown.concealed } else { &entry.shown.raw };
-        return memo.get_or_init(make).clone();
+        return entry.shown.get_or_make(concealed, &cache.shown_bytes, make);
     }
 
     let mut styled = entry.styled.clone();
@@ -2366,14 +2406,11 @@ fn display_line_of(
         if let Some((s, e)) = selection_cols(app, line, len).filter(|_| focused) {
             overlay(&mut styled, s..e, |style| paint(style, theme.selection, theme.selection_fg));
         }
-        return Shown::new(DisplayLine {
-            text: source.clone(),
-            spans: styled,
-        });
+        return Rc::new(Shown::new(DisplayLine { text: source.clone(), spans: styled }));
     }
 
     let (text, spans) = entry.cmap.render(source, &styled);
-    Shown::new(DisplayLine { text, spans })
+    Rc::new(Shown::new(DisplayLine { text, spans }))
 }
 
 /// The selected char columns on `line`, if a Visual selection covers it.
@@ -4791,6 +4828,55 @@ mod tests {
         let plain = render_to(&app, size.0, size.1);
         assert_ne!(lit, plain, "the search lit something up");
         check(&app, size, "after the search");
+    }
+
+    #[test]
+    fn kept_forms_fit_the_document_budget() {
+        use crate::render::conceal::ActiveSet;
+
+        let plain = "p".repeat(96 * 1024);
+        let mut app = app_with(&format!("first\n{}", format!("{plain} **bold**\n").repeat(40)));
+        app.config.layout.conceal = true;
+        let mut cache = RenderCache::default();
+        for concealed in [true, false] {
+            app.active = if concealed {
+                ActiveSet { start: 0, end: 0 }
+            } else {
+                ActiveSet { start: 1, end: 40 }
+            };
+            cache.sync(&app, 80);
+            for line in 1..=40 {
+                assert_eq!(cache.is_concealed(line), concealed);
+                let _ = display_line_of(&app, &app, &cache, line, true);
+                assert!(cache.shown_bytes.get() <= SHOWN_BUDGET);
+            }
+        }
+        let first = &cache.entry(1).unwrap().shown;
+        assert!(!Rc::ptr_eq(first.raw.get().unwrap(), first.concealed.get().unwrap()));
+        assert!(cache.entry(40).unwrap().shown.raw.get().is_none());
+        assert!(cache.shown_bytes.get() > SHOWN_BUDGET - 1024 * 1024);
+        cache.sync(&app, 81);
+        assert_eq!(cache.shown_bytes.get(), 0, "rebuilt entries release the budget");
+    }
+
+    #[test]
+    fn identical_raw_and_concealed_lines_share_one_kept_form() {
+        let prose = "plain prose ";
+        let mut app = app_with(&format!("first\n{}\n", prose.repeat(MEMO_BYTES / prose.len() + 1)));
+        app.config.layout.conceal = true;
+        let mut cache = RenderCache::default();
+        cache.sync(&app, 80);
+        assert!(cache.is_concealed(1));
+        let concealed = display_line_of(&app, &app, &cache, 1, true);
+        let bytes = cache.shown_bytes.get();
+        assert!(bytes > 0);
+
+        app.active = crate::render::conceal::ActiveSet { start: 1, end: 1 };
+        cache.sync(&app, 80);
+        assert!(!cache.is_concealed(1));
+        let raw = display_line_of(&app, &app, &cache, 1, true);
+        assert!(Rc::ptr_eq(&raw, &concealed));
+        assert_eq!(cache.shown_bytes.get(), bytes);
     }
 
     /// A warm cache must paint exactly what a cold one paints. This is the

@@ -212,6 +212,8 @@ impl StyleKey {
 
 #[derive(Default)]
 pub struct RenderCache {
+    /// Total heap bytes charged by kept display forms in this document.
+    pub(crate) shown_bytes: std::rc::Rc<std::cell::Cell<usize>>,
     /// Boxed so the splice that follows a line-count change moves pointers,
     /// not whole entries, along the rest of the document.
     entries: Vec<Option<Box<LineEntry>>>,

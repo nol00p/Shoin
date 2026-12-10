@@ -435,62 +435,95 @@ impl Gaps<'_> {
 /// `](` does not walk the rest of the line: a line of `[a](()` repeated took
 /// half a second.
 ///
-/// Kept as sorted lists of positions rather than one entry per character: a
-/// 200 KB line of prose holds few of these, and tables as long as the line
-/// cost more to fill than all the lookups they answered.
+/// Sorted positions keep the index small on prose lines. Each close is
+/// stored once, and only openers carry an answer for a balanced walk.
 struct Parens {
-    /// Where each unescaped `(` or `)` is, in order.
-    parens: Vec<usize>,
-    /// For each entry of `parens` that is a `(`, the index in `parens` of its
-    /// matching `)`.
-    pair: Vec<Option<usize>>,
-    /// Where each unescaped whitespace character is, in order.
-    spaces: Vec<usize>,
-    /// Where each `)` is, escaped or not, in order.
-    closes: Vec<usize>,
+    /// Opener position and the first close that takes its suffix below zero.
+    opens: Positions<(usize, usize)>,
+    closes: Positions<usize>,
+    /// Used only by the last-resort search for a literal close.
+    escaped_closes: Positions<usize>,
+    spaces: Positions<usize>,
+}
+
+/// Lookups follow the scanner: each position can be passed only once.
+struct Positions<T> {
+    items: Vec<T>,
+    next: usize,
+}
+
+impl<T: Copy> Positions<T> {
+    fn new(items: Vec<T>) -> Self {
+        Self { items, next: 0 }
+    }
+
+    fn at_or_after(&mut self, from: usize, position: impl Fn(T) -> usize) -> Option<T> {
+        while let Some(&item) = self.items.get(self.next) {
+            if position(item) >= from {
+                return Some(item);
+            }
+            self.next += 1;
+        }
+        None
+    }
 }
 
 impl Parens {
     fn new(chars: &[char]) -> Self {
-        let mut parens = Vec::new();
-        let mut pair = Vec::new();
-        let mut spaces = Vec::new();
+        let mut opens = Vec::new();
         let mut closes = Vec::new();
-        let mut stack = Vec::new();
-        // The walks this replaces skip the character after any backslash.
+        let mut escaped_closes = Vec::new();
+        let mut spaces = Vec::new();
+        // A backslash skips the next character in the balanced and URL walks.
         let mut escaped = false;
         for (k, &c) in chars.iter().enumerate() {
-            if c == ')' {
-                closes.push(k);
-            }
             if escaped {
+                if c == ')' {
+                    escaped_closes.push(k);
+                }
                 escaped = false;
                 continue;
             }
             match c {
-                '\\' => escaped = k + 1 < chars.len(),
-                '(' => {
-                    stack.push(parens.len());
-                    parens.push(k);
-                    pair.push(None);
-                }
-                ')' => {
-                    if let Some(o) = stack.pop() {
-                        pair[o] = Some(parens.len());
-                    }
-                    parens.push(k);
-                    pair.push(None);
-                }
+                '\\' => escaped = true,
+                '(' => opens.push((k, usize::MAX)),
+                ')' => closes.push(k),
                 c if c.is_whitespace() => spaces.push(k),
                 _ => {}
             }
         }
-        Parens { parens, pair, spaces, closes }
-    }
 
-    /// The first of `positions` at or after `from`.
-    fn next(positions: &[usize], from: usize) -> Option<usize> {
-        positions.get(positions.partition_point(|&p| p < from)).copied()
+        // Walking backwards, the stack holds the unmatched closes in the
+        // suffix. This opener consumes the nearest one. The new top is where
+        // a forward walk starting at this opener first goes below zero.
+        // Stack entries are runs of indices into `closes`: a long tail of
+        // literal closes needs only one range of scratch space.
+        let mut remaining = closes.len();
+        let mut stack: Vec<std::ops::Range<usize>> = Vec::new();
+        for (open, answer) in opens.iter_mut().rev() {
+            let end = remaining;
+            while remaining > 0 && closes[remaining - 1] > *open {
+                remaining -= 1;
+            }
+            if remaining < end {
+                stack.push(remaining..end);
+            }
+            if let Some(run) = stack.last_mut() {
+                run.start += 1;
+                if run.start == run.end {
+                    stack.pop();
+                }
+            }
+            if let Some(run) = stack.last() {
+                *answer = closes[run.start];
+            }
+        }
+        Self {
+            opens: Positions::new(opens),
+            closes: Positions::new(closes),
+            escaped_closes: Positions::new(escaped_closes),
+            spaces: Positions::new(spaces),
+        }
     }
 
     /// The `)` that closes the `(…)` starting at `from`, as CommonMark finds
@@ -499,15 +532,25 @@ impl Parens {
     /// a `"title"`. When the `(…)` does not have that shape — `[a](my
     /// note.md)`, an unbalanced `(` — the first balancing `)`, then simply the
     /// first `)`, closes it, so a link still forms wherever it formed before.
-    fn link_close(&self, chars: &[char], from: usize) -> Option<usize> {
-        let from = from.min(chars.len());
-        self.well_formed_close(chars, from)
-            .or_else(|| self.balanced(chars, from))
-            .or_else(|| Self::next(&self.closes, from))
+    /// Calls must advance through the line.
+    fn link_close(&mut self, chars: &[char], from: usize) -> Option<usize> {
+        let len = chars.len();
+        let from = from.min(len);
+        let close = self.closes.at_or_after(from, |p| p).unwrap_or(len);
+        let balanced = match self.opens.at_or_after(from, |(p, _)| p) {
+            Some((open, answer)) if open < close => answer.min(len),
+            _ => close,
+        };
+        self.well_formed_close(chars, from, balanced)
+            .or_else(|| (balanced < len).then_some(balanced))
+            .or_else(|| {
+                let plain = close.min(self.escaped_closes.at_or_after(from, |p| p).unwrap_or(len));
+                (plain < len).then_some(plain)
+            })
     }
 
     /// `link_close`'s first try: `(url "title")` exactly.
-    fn well_formed_close(&self, chars: &[char], from: usize) -> Option<usize> {
+    fn well_formed_close(&mut self, chars: &[char], from: usize, balanced: usize) -> Option<usize> {
         let skip_ws = |mut j: usize| {
             while chars.get(j).is_some_and(|c| c.is_whitespace()) {
                 j += 1;
@@ -515,34 +558,18 @@ impl Parens {
             j
         };
         let start = skip_ws(from);
-        // `dest_end`, answered from the tables.
         let j = if chars.get(start) == Some(&'<') {
             dest_end(chars, start)?
         } else {
-            let space = Self::next(&self.spaces, start).unwrap_or(chars.len());
-            space.min(self.balanced(chars, start).unwrap_or(chars.len()))
+            // Skipping leading whitespace cannot cross a parenthesis.
+            let space = self.spaces.at_or_after(start, |p| p).unwrap_or(chars.len());
+            space.min(balanced)
         };
         let mut j = skip_ws(j);
         if chars.get(j) != Some(&')') {
             j = skip_ws(title_end(chars, j)?);
         }
         (chars.get(j) == Some(&')')).then_some(j)
-    }
-
-    /// The `)` that brings the paren count below zero from `from`: the first
-    /// one not matched by a `(` at or after `from`. An unmatched `(` on the
-    /// way means none: every `)` after it closes something after it.
-    fn balanced(&self, chars: &[char], from: usize) -> Option<usize> {
-        let mut i = self.parens.partition_point(|&p| p < from);
-        loop {
-            let k = *self.parens.get(i)?;
-            match chars[k] {
-                // Every group opened since `from` was jumped whole, so this
-                // `)` closes something before it.
-                ')' => return Some(k),
-                _ => i = self.pair[i]? + 1,
-            }
-        }
     }
 }
 
@@ -1437,7 +1464,7 @@ mod tests {
                 seed ^= seed << 17;
                 chars.push(alphabet[(seed % alphabet.len() as u64) as usize]);
             }
-            let parens = Parens::new(&chars);
+            let mut parens = Parens::new(&chars);
             for from in 0..=chars.len() {
                 // A `(…)` starts after `](`: never right after a backslash.
                 if from > 0 && chars[from - 1] == '\\' {
@@ -1446,6 +1473,29 @@ mod tests {
                 assert_eq!(parens.link_close(&chars, from), walk_close(&chars, from), "{chars:?} from {from}");
             }
         }
+    }
+
+    #[test]
+    fn dense_closes_have_one_position_each() {
+        let chars: Vec<char> = "[x](u)".chars().chain(std::iter::repeat_n(')', 65_536)).collect();
+        let mut parens = Parens::new(&chars);
+        assert_eq!(parens.opens.items.len(), 1);
+        assert_eq!(parens.closes.items.len(), 65_537);
+        assert!(parens.escaped_closes.items.is_empty());
+        assert_eq!(parens.link_close(&chars, 4), Some(5));
+    }
+
+    #[test]
+    fn successive_links_advance_delimiter_cursors() {
+        let chars: Vec<char> = "[x](u) ".repeat(100_000).chars().collect();
+        let mut parens = Parens::new(&chars);
+        for at in (0..chars.len()).step_by(7) {
+            assert_eq!(parens.link_close(&chars, at + 4), Some(at + 5));
+        }
+        assert_eq!(parens.opens.next, 100_000);
+        assert_eq!(parens.closes.next, 99_999);
+        assert_eq!(parens.spaces.next, 99_999);
+        assert_eq!(tight(&chars, &md()).len(), 100_000);
     }
 
     /// Bracket matching stays linear: a long line of openers that never
