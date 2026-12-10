@@ -144,9 +144,11 @@ pub fn scan(line: &str, cont: TexCont) -> (Scanned, TexCont) {
 /// and a display opener in the middle of a line (`see \[x\] here`,
 /// `a $$x$$ b`), as [`Inline::Latex`] spans. The outer range includes the
 /// delimiters and the inner range covers the TeX between them, in char indices.
-/// `entering` is the state entering the line.
+/// A line starting with a display opener after spaces or tabs yields no spans.
+/// A line entering inside a math or verbatim region also yields no spans,
+/// even if that line closes the region.
 #[allow(dead_code, reason = "The TeX display-math track wires this into the render cache")]
-pub fn math_spans(line: &str, entering: TexCont) -> Vec<crate::render::markdown::inline::InlineSpan> {
+pub fn math_spans(line: &str, entering: TexCont) -> Vec<InlineSpan> {
     let mut spans = Vec::new();
     if entering != TexCont::None || !line.bytes().any(|b| matches!(b, b'\\' | b'$')) {
         return spans;
@@ -469,6 +471,8 @@ impl<'a, 'o> Scanner<'a, 'o> {
                                 let k = k as u8;
                                 if body_starts_next_line(k) {
                                     verbatim_next.get_or_insert(k);
+                                    // The options still get TeX highlighting,
+                                    // but the opener's options stay raw.
                                     self.spans = None;
                                     continue;
                                 }
@@ -640,14 +644,19 @@ impl<'a, 'o> Scanner<'a, 'o> {
     fn closed_math(&mut self, from: usize, skip: usize, close: usize, end: usize, closer: Closer) -> Option<usize> {
         self.emit(from..end, Class::Math);
         if let Some(spans) = self.spans.as_deref_mut() {
-            let inline = match closer {
-                Closer::Dollar | Closer::Paren => true,
-                Closer::Dollars | Closer::Bracket => self.b[..from].iter().rev().any(|b| !matches!(b, b' ' | b'\t')),
-                Closer::Env(_) => false,
+            let display = match closer {
+                Closer::Dollar | Closer::Paren => false,
+                Closer::Dollars | Closer::Bracket => true,
+                Closer::Env(k) => MATH_ENVS[usize::from(k)] != "math",
             };
-            let inner = from + skip..close;
-            if inline && !self.s[inner.clone()].trim().is_empty() {
-                spans.push(InlineSpan { kind: Inline::Latex, outer: from..end, inner });
+            if display && self.b[..from].iter().rev().all(|b| matches!(b, b' ' | b'\t')) {
+                // A leading display opener keeps even later math on this line raw.
+                self.spans = None;
+            } else if !matches!(closer, Closer::Env(_)) {
+                let inner = from + skip..close;
+                if !self.s[inner.clone()].trim().is_empty() {
+                    spans.push(InlineSpan { kind: Inline::Latex, outer: from..end, inner });
+                }
             }
         }
         Some(end)
@@ -744,7 +753,7 @@ mod tests {
             r"\$5 and \$6", "$x", r"\(x", "% $x$", "$x % y$", r"\verb|$x$|",
             r"\verb§$x$§", r"\begin{verbatim} $x$", r"\begin{minted}{tex} $x$",
             "$$x$$", " \t$$x$$ b", r" \[x\]", "a $$x", r"a \[x", "$$", "$ $",
-            "a $$$$", r"\(\)", r"a \[ \]",
+            "a $$$$", r"\(\)", r"a \[ \]", r"a \[x $$", r"a $$x\]",
         ] {
             assert!(math_spans(line, TexCont::None).is_empty(), "{line:?}");
         }
@@ -758,6 +767,37 @@ mod tests {
         ] {
             assert!(math_spans(line, entering).is_empty(), "{line:?}");
         }
+    }
+
+    #[test]
+    fn math_spans_keep_lines_with_leading_display_openers_raw() {
+        for line in [
+            r"\[x\] more", "$$x$$ more",
+            r" \[x\] and $y$", "\t$$x$$ and $y$",
+            r"\begin{equation}x\end{equation} and $y$",
+            r"\begin{align*}x\end{align*} and $y$",
+        ] {
+            assert!(math_spans(line, TexCont::None).is_empty(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn math_spans_resume_after_regions_opened_and_closed_on_the_line() {
+        for line in [
+            r"\begin{verbatim} $x$ \end{verbatim} $y$",
+            r"see \begin{equation} $x$ \end{equation} $y$",
+            r"\begin{math} x \end{math} $y$",
+        ] {
+            let spans = math_spans(line, TexCont::None);
+            assert_eq!(spans.len(), 1, "{line:?}");
+            assert_eq!(spans[0].outer, line.len() - 3..line.len(), "{line:?}");
+        }
+
+        let line = r"see \[a \verb|\]| b\] $y$";
+        let spans = math_spans(line, TexCont::None);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(&line[spans[0].inner.clone()], r"a \verb|\]| b");
+        assert_eq!(&line[spans[1].inner.clone()], "y");
     }
 
     #[test]
@@ -788,12 +828,13 @@ mod tests {
 
     #[test]
     fn math_spans_render_through_conceal_map() {
-        let line = r"Let $\alpha + \beta$ be";
+        let line = r"Let $\alpha + \beta$ be 🙂 \(λ + \usermacro + \$\)";
         let theme = Theme::default();
         let ctx = ConcealCtx { glyphs: &GlyphConfig::default(), theme: &theme, measure: 80, tab_width: 2 };
         let spans = math_spans(line, TexCont::None);
         let map = ConcealMap::build(line, &BlockKind::Paragraph, &spans, &ctx);
-        assert_eq!(map.render(line, &style_line(line, TexCont::None, &theme)).0, "Let α + β be");
+        assert_eq!(map.render(line, &style_line(line, TexCont::None, &theme)).0,
+            r"Let α + β be 🙂 λ + \usermacro + $");
     }
 
     /// Each token of `line` entered in `cont`, as (text, class), and the
