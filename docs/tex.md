@@ -117,9 +117,13 @@ is when piped. `shoin -R paper.tex` shows it drawn everywhere.
   line (`\] and so`), and the environments the layout has no form for
   (`multline`, `flalign`, `alignat`, `eqnarray`). Commands the layout does
   not know, and your own `\newcommand` macros, are kept as written.
+- A line that starts with display math and has text after its closer
+  (`\[x\] and $y$`) shows as TeX, inline math on it included. So does the
+  rest of a line that closes a display block.
 - A display opener after text on its line (`see \[x\] here`) is drawn
   inline, as `$$x$$` is in a Markdown paragraph. One left open there
-  (`see \[`) leaves the lines below it as TeX.
+  (`see \[`) leaves the lines below it as TeX. An environment after text
+  (`see \begin{equation}`) is not drawn.
 - An unclosed display block shows as TeX to the end of the file, where its
   colour runs too; nothing below it is hidden.
 - Nothing inside verbatim, or after a `%`, is math.

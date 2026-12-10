@@ -147,7 +147,6 @@ pub fn scan(line: &str, cont: TexCont) -> (Scanned, TexCont) {
 /// A line starting with a display opener after spaces or tabs yields no spans.
 /// A line entering inside a math or verbatim region also yields no spans,
 /// even if that line closes the region.
-#[allow(dead_code, reason = "The TeX display-math track wires this into the render cache")]
 pub fn math_spans(line: &str, entering: TexCont) -> Vec<InlineSpan> {
     let mut spans = Vec::new();
     if entering != TexCont::None || !line.bytes().any(|b| matches!(b, b'\\' | b'$')) {

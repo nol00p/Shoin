@@ -319,3 +319,15 @@ fn a_small_paper_is_drawn() {
         "{rows:#?}"
     );
 }
+
+/// A line that starts with display math and has text after its closer is
+/// shown as TeX, inline math on it included; so is the text after a block's
+/// closer.
+#[test]
+fn a_leading_display_line_with_text_after_it_stays_raw() {
+    let mut app = tex_app("top\n\\[x^2\\] and $\\alpha$\n\\[\ny\n\\] then $\\beta$\nso $\\gamma$\n");
+    let screen = screen_of(&mut app, 60, 20).join("\n");
+    assert!(screen.contains("\\[x^2\\] and $\\alpha$"), "{screen}");
+    assert!(screen.contains("\\] then $\\beta$"), "{screen}");
+    assert!(screen.contains("so γ"), "{screen}");
+}
