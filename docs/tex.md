@@ -107,9 +107,9 @@ is when piped. `shoin -R paper.tex` shows it drawn everywhere.
 - A `comment` block ends only at a line that holds `\end{comment}` alone, as
   the comment package requires. The other verbatim environments end at their
   `\end` anywhere on a line.
-- `\end {equation}`, with blanks before the brace, closes like
-  `\end{equation}`. `\verb` takes any delimiter but a blank or a letter,
-  `\verb§…§` too.
+- Display environments allow blanks before the braces in their delimiters,
+  as in `\begin {equation}` and `\end {equation}`.
+- `\verb` takes any delimiter but a blank or a letter, `\verb§…§` too.
 - A title is bold up to its closing brace on the same line.
 - The tree shows `.tex` files with the same icon as `.txt`.
 - Math that is not laid out shows as its TeX: a display block wider than

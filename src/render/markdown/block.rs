@@ -597,25 +597,28 @@ pub fn tex_draws(cont: crate::render::tex::TexCont) -> bool {
 
 /// A TeX display opener at the start of a line, after blanks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TexOpener<'a> {
+pub(crate) enum TexOpener {
     Dollars,
     Bracket,
     /// `\begin{name}`, `name` one of [`TEX_DRAWN_ENVS`].
-    Env(&'a str),
+    Env(&'static str),
 }
 
-impl<'a> TexOpener<'a> {
-    /// The opener `line` starts with, after blanks.
-    pub(crate) fn of(line: &'a str) -> Option<Self> {
+impl TexOpener {
+    /// The opener after leading blanks, and its byte length.
+    pub(crate) fn of(line: &str) -> Option<(Self, usize)> {
         let t = line.trim_start_matches([' ', '\t']);
         if t.starts_with("$$") {
-            return Some(TexOpener::Dollars);
+            return Some((TexOpener::Dollars, 2));
         }
         if t.starts_with("\\[") {
-            return Some(TexOpener::Bracket);
+            return Some((TexOpener::Bracket, 2));
         }
-        let env = t.strip_prefix("\\begin{")?.split_once('}')?.0;
-        TEX_DRAWN_ENVS.iter().find(|e| **e == env).map(|e| TexOpener::Env(e))
+        let arg = t.strip_prefix("\\begin")?;
+        let (range, past) = crate::render::tex::env_arg(arg.as_bytes(), 0)?;
+        let name = &arg[range];
+        let env = TEX_DRAWN_ENVS.iter().copied().find(|e| *e == name)?;
+        Some((TexOpener::Env(env), "\\begin".len() + past))
     }
 
     /// Whether `cont` is the region this opener opens.
@@ -635,7 +638,7 @@ impl<'a> TexOpener<'a> {
 /// only blanks or a `%` comment after the closer.
 fn tex_opens_block(line: &str, next: crate::render::tex::TexCont) -> bool {
     use crate::render::tex::{scan, Class, TexCont};
-    let Some(opener) = TexOpener::of(line) else { return false };
+    let Some((opener, _)) = TexOpener::of(line) else { return false };
     if next != TexCont::None {
         return opener.opens(next);
     }
@@ -1647,6 +1650,7 @@ mod tests {
             ("$$", "$$"),
             ("\\[", "\\]"),
             ("\\begin{equation}", "\\end{equation}"),
+            ("\\begin {equation}", "\\end\t{equation}"),
             ("\\begin{equation*}", "\\end{equation*}"),
             ("\\begin{align}", "\\end{align}"),
             ("\\begin{align*}", "\\end{align*}"),

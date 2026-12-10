@@ -1209,24 +1209,33 @@ fn tex_of(lines: &[&str]) -> String {
 ///   cannot tell from one region.
 pub(crate) fn tex_display_of(lines: &[&str]) -> Option<String> {
     use crate::render::markdown::block::TexOpener;
-    let opener = TexOpener::of(lines.first()?)?;
+    let (opener, open_len) = TexOpener::of(lines.first()?)?;
     let mut text = String::new();
     for (i, line) in lines.iter().enumerate() {
-        if i > 0 {
+        let content = tex_uncommented(line);
+        text.push_str(content.trim_start());
+        if content.len() == line.len() && i + 1 < lines.len() {
             text.push('\n');
         }
-        text.push_str(tex_uncommented(line).trim_start());
     }
-    let (open, close) = match opener {
-        TexOpener::Dollars => ("$$".to_string(), "$$".to_string()),
-        TexOpener::Bracket => ("\\[".to_string(), "\\]".to_string()),
-        TexOpener::Env(name) => (format!("\\begin{{{name}}}"), format!("\\end{{{name}}}")),
+    let text = text[open_len..].trim_end();
+    let closes = |rest: &str| match opener {
+        TexOpener::Dollars => rest.starts_with("$$").then_some(2),
+        TexOpener::Bracket => rest.starts_with("\\]").then_some(2),
+        TexOpener::Env(name) => {
+            let arg = rest.strip_prefix("\\end")?;
+            let (range, past) = crate::render::tex::env_arg(arg.as_bytes(), 0)?;
+            (arg[range] == *name).then_some("\\end".len() + past)
+        }
     };
-    let body = text.strip_prefix(open.as_str())?.trim_end().strip_suffix(close.as_str())?;
-    // A closer inside, or one that is really a control symbol and a
-    // character (`x \$$`, `x \\]`): an odd run of `\` before it.
+    let close_at = match opener {
+        TexOpener::Dollars | TexOpener::Bracket => text.len().checked_sub(2)?,
+        TexOpener::Env(_) => text.rfind("\\end")?,
+    };
+    let (body, close) = (text.get(..close_at)?, &text[close_at..]);
+    // An odd run of backslashes before the closer escapes it.
     let escaped = body.bytes().rev().take_while(|c| *c == b'\\').count() % 2 == 1;
-    if escaped || tex_find(body, &close).is_some() {
+    if escaped || closes(close) != Some(close.len()) || tex_has_closer(body, |rest| closes(rest).is_some()) {
         return None;
     }
     let body = tex_without_numbers(body);
@@ -1254,33 +1263,37 @@ fn tex_uncommented(line: &str) -> &str {
     line
 }
 
-/// Byte offset of `needle` (`$$`, `\]` or `\end{…}`) in TeX `text`, where it
-/// is not part of a control symbol: `\$$` is a dollar and a `$`, and `\\]`
-/// is a line break and a `]`.
-fn tex_find(text: &str, needle: &str) -> Option<usize> {
+/// Whether `text` contains a closer outside a control symbol: `\$$` is a
+/// dollar and a `$`, and `\\]` is a line break and a `]`.
+fn tex_has_closer(text: &str, closes: impl Fn(&str) -> bool) -> bool {
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        if text[i..].starts_with(needle) {
-            return Some(i);
+        if closes(&text[i..]) {
+            return true;
         }
         i += if b[i] == b'\\' { 2 } else { 1 };
         while i < b.len() && !text.is_char_boundary(i) {
             i += 1;
         }
     }
-    None
+    false
 }
 
 /// TeX `body` without `\label{…}`, `\tag{…}`, `\tag*{…}`, `\nonumber` and
-/// `\notag`. A `\label` or `\tag` whose brace group does not close is kept.
+/// `\notag`. Keep the source from the first unclosed metadata group on.
 fn tex_without_numbers(body: &str) -> String {
     let b = body.as_bytes();
     let mut out = String::with_capacity(body.len());
     let mut i = 0;
     let mut kept = 0;
+    let mut control_word = false;
     while i < b.len() {
         if b[i] != b'\\' {
+            if i == kept && control_word && b[i].is_ascii_alphabetic() {
+                out.push(' ');
+            }
+            control_word = false;
             i += 1;
             continue;
         }
@@ -1293,10 +1306,16 @@ fn tex_without_numbers(body: &str) -> String {
                 if name == "tag" && b.get(k) == Some(&b'*') {
                     k += 1;
                 }
-                while b.get(k).is_some_and(|c| *c == b' ' || *c == b'\t') {
+                while matches!(b.get(k), Some(b' ' | b'\t' | b'\n')) {
                     k += 1;
                 }
-                brace_group_end(b, k)
+                if b.get(k) == Some(&b'{') {
+                    // An unclosed group has already scanned the rest of the block.
+                    let Some(end) = brace_group_end(b, k) else { break };
+                    Some(end)
+                } else {
+                    None
+                }
             }
             _ => None,
         };
@@ -1308,20 +1327,18 @@ fn tex_without_numbers(body: &str) -> String {
             }
             // A control symbol is its `\` and one character: `\\label` is a
             // line break, then the word.
-            None if name_end == i + 1 => i += 2,
-            None => i = name_end,
+            None => {
+                control_word = name_end != i + 1;
+                i = if control_word { name_end } else { i + 2 };
+            }
         }
     }
     out.push_str(&body[kept.min(body.len())..]);
     out
 }
 
-/// The offset past the brace group that opens at `at`, `None` when there is
-/// none there or it does not close.
+/// The offset past the brace group opening at `at`, or `None` if unclosed.
 fn brace_group_end(b: &[u8], at: usize) -> Option<usize> {
-    if b.get(at) != Some(&b'{') {
-        return None;
-    }
     let mut depth = 0usize;
     let mut i = at;
     while i < b.len() {
@@ -2217,5 +2234,48 @@ mod tests {
         assert_eq!(of(&["\\[ a \\]", "\\[ b \\]"]), None);
         assert_eq!(of(&["$$", "x \\$$"]), None);
         assert_eq!(of(&["\\[ a \\label{x \\]"]).as_deref(), Some("a \\label{x"));
+    }
+
+    #[test]
+    fn tex_display_of_keeps_control_words_separate_from_following_letters() {
+        for metadata in [r"\label{eq:a}", r"\tag{A}", r"\tag*{A}", r"\nonumber\label{eq:a}", r"\notag\tag{A}"] {
+            let line = format!(r"\[\alpha{metadata}x\]");
+            let body = super::tex_display_of(&[&line]).unwrap();
+            assert_eq!(crate::render::math::layout(&body, 80).unwrap(), ["αx"], "{line}");
+        }
+    }
+
+    #[test]
+    fn tex_display_of_accepts_spaced_environment_delimiters() {
+        let of = |lines: &[&str]| super::tex_display_of(lines);
+        assert_eq!(of(&[r"\begin {equation}", "x^2", r"\end{equation}"]).as_deref(), Some("x^2"));
+        assert_eq!(of(&[r"\begin{equation}", "x^2", r"\end {equation}"]).as_deref(), Some("x^2"));
+        assert_eq!(
+            of(&["\\begin\t{align} a &= b \\end {align}"]).as_deref(),
+            Some(r"\begin{align} a &= b \end{align}")
+        );
+        assert_eq!(of(&[r"\begin{equation} a \end {equation}", r"\begin{equation} b \end{equation}"]), None);
+    }
+
+    #[test]
+    fn tex_display_of_handles_many_unclosed_labels_quickly() {
+        let body = r"\label{".repeat(20_000);
+        let start = std::time::Instant::now();
+        assert_eq!(super::tex_display_of(&[r"\[", &body, r"\]"]).as_deref(), Some(body.as_str()));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn tex_display_of_removes_metadata_with_arguments_on_the_next_line() {
+        assert_eq!(
+            super::tex_display_of(&[r"\[", r"x^2 \label", "  {eq:x}", r"\tag*", "\t{A}", r"\]"]).as_deref(),
+            Some("x^2")
+        );
+    }
+
+    #[test]
+    fn tex_display_of_drops_the_line_ending_after_a_comment() {
+        let body = super::tex_display_of(&[r"\[\text{inter% comment", r"national}\]"]).unwrap();
+        assert_eq!(crate::render::math::layout(&body, 80).unwrap(), ["international"]);
     }
 }
