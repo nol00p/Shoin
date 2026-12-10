@@ -11,8 +11,21 @@
   #205).
 - `.tex` files are highlighted in every theme: commands, environments,
   braces, comments, math, verbatim and `\verb`, with section titles in
-  bold. Math is coloured, not drawn. `` ` `` and `'` do not auto-pair
-  there. `:help tex` and a new TeX files page describe it (#78, #206).
+  bold. `` ` `` and `'` do not auto-pair there. `:help tex` and a new
+  TeX files page describe it (#78, #206).
+- Math in `.tex` files is drawn as in Markdown: `$…$`, `\(…\)`,
+  `$$…$$`, `\[…\]` and the `equation`, `align`, `gather` and
+  `displaymath` environments, with the TeX shown on the cursor's line
+  (the whole block for display math). `\label`, `\tag` and `\nonumber`
+  are not drawn, and `:set conceal` off shows every line raw (#78, #208,
+  #209).
+
+**Performance**
+
+- Scrolling past a very long wrapped paragraph is much faster: a
+  1.2-million-character line took ~18 ms per frame and now takes
+  ~0.2 ms. A 200 KB line with inline markup draws its first frame about
+  a quarter faster, with less memory (#210).
 
 ## 0.2.6
 
