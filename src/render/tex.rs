@@ -33,6 +33,7 @@
 
 use std::ops::Range;
 
+use super::markdown::inline::{Inline, InlineSpan};
 use super::theme::{Attrs, Color, Style, Theme};
 use super::StyledSpan;
 
@@ -128,6 +129,35 @@ pub fn scan(line: &str, cont: TexCont) -> (Scanned, TexCont) {
     (out, next)
 }
 
+/// The math spans of one TeX line, for concealment: each `$…$`, `\(…\)`,
+/// and a display opener in the middle of a line (`see \[x\] here`,
+/// `a $$x$$ b`), as [`Inline::Latex`] spans. The outer range includes the
+/// delimiters and the inner range covers the TeX between them, in char indices.
+/// A line starting with a display opener after spaces or tabs yields no spans.
+/// A line entering inside a math or verbatim region also yields no spans,
+/// even if that line closes the region.
+#[allow(dead_code, reason = "The TeX display-math track wires this into the render cache")]
+pub fn math_spans(line: &str, entering: TexCont) -> Vec<InlineSpan> {
+    let mut spans = Vec::new();
+    if entering != TexCont::None || !line.bytes().any(|b| matches!(b, b'\\' | b'$')) {
+        return spans;
+    }
+
+    let mut scanner = Scanner::new(line, None);
+    scanner.spans = Some(&mut spans);
+    scanner.run(entering);
+
+    if !line.is_ascii() {
+        let mut map = CharOf::new(line);
+        for span in &mut spans {
+            let start = map.at(span.outer.start);
+            span.inner = map.at(span.inner.start)..map.at(span.inner.end);
+            span.outer = start..map.at(span.outer.end);
+        }
+    }
+    spans
+}
+
 /// The spans for one line of a TeX buffer entered in `cont`, covering all of
 /// it (`len` characters), as [`crate::render::markdown::style_line_with`]
 /// returns.
@@ -199,17 +229,18 @@ impl Closer {
 /// delimiter, which may not be ASCII, is matched as a whole `char`). Tokens
 /// are turned into char offsets at the end ([`to_chars`]).
 ///
-/// Whether `out` is there changes what is recorded, never the path taken:
-/// [`next_cont`] and [`style_line`] cannot disagree on the state.
+/// The output sinks change what is recorded, never the path taken.
+/// [`next_cont`], [`style_line`] and [`math_spans`] share delimiter handling.
 struct Scanner<'a, 'o> {
     s: &'a str,
     b: &'a [u8],
     out: Option<&'o mut Scanned>,
+    spans: Option<&'o mut Vec<InlineSpan>>,
 }
 
 impl<'a, 'o> Scanner<'a, 'o> {
     fn new(line: &'a str, out: Option<&'o mut Scanned>) -> Self {
-        Scanner { s: line, b: line.as_bytes(), out }
+        Scanner { s: line, b: line.as_bytes(), out, spans: None }
     }
 
     fn emit(&mut self, range: Range<usize>, class: Class) {
@@ -429,6 +460,9 @@ impl<'a, 'o> Scanner<'a, 'o> {
                                 let k = k as u8;
                                 if body_starts_next_line(k) {
                                     verbatim_next.get_or_insert(k);
+                                    // The options still get TeX highlighting,
+                                    // but the opener's options stay raw.
+                                    self.spans = None;
                                     continue;
                                 }
                                 // The rest of the line is the body, up to
@@ -562,15 +596,13 @@ impl<'a, 'o> Scanner<'a, 'o> {
                 b'\\' => {
                     if let Closer::Env(k) = closer {
                         if let Some(end) = self.end_of(i, MATH_ENVS[usize::from(k)]) {
-                            self.emit(from..end, Class::Math);
-                            return Some(end);
+                            return self.closed_math(from, skip, i, end, closer);
                         }
                     }
                     let next = self.b.get(i + 1).copied();
                     match (closer, next) {
                         (Closer::Paren, Some(b')')) | (Closer::Bracket, Some(b']')) => {
-                            self.emit(from..i + 2, Class::Math);
-                            return Some(i + 2);
+                            return self.closed_math(from, skip, i, i + 2, closer);
                         }
                         (_, Some(c)) if c.is_ascii_alphabetic() || c == b'@' => {
                             let name_end = self.name_end(i + 1);
@@ -584,12 +616,10 @@ impl<'a, 'o> Scanner<'a, 'o> {
                 }
                 b'$' => match closer {
                     Closer::Dollar => {
-                        self.emit(from..i + 1, Class::Math);
-                        return Some(i + 1);
+                        return self.closed_math(from, skip, i, i + 1, closer);
                     }
                     Closer::Dollars if self.b.get(i + 1) == Some(&b'$') => {
-                        self.emit(from..i + 2, Class::Math);
-                        return Some(i + 2);
+                        return self.closed_math(from, skip, i, i + 2, closer);
                     }
                     _ => i += 1,
                 },
@@ -598,6 +628,27 @@ impl<'a, 'o> Scanner<'a, 'o> {
         }
         self.emit(from..n, Class::Math);
         None
+    }
+
+    fn closed_math(&mut self, from: usize, skip: usize, close: usize, end: usize, closer: Closer) -> Option<usize> {
+        self.emit(from..end, Class::Math);
+        if let Some(spans) = self.spans.as_deref_mut() {
+            let display = match closer {
+                Closer::Dollar | Closer::Paren => false,
+                Closer::Dollars | Closer::Bracket => true,
+                Closer::Env(k) => MATH_ENVS[usize::from(k)] != "math",
+            };
+            if display && self.b[..from].iter().rev().all(|b| matches!(b, b' ' | b'\t')) {
+                // A leading display opener keeps even later math on this line raw.
+                self.spans = None;
+            } else if !matches!(closer, Closer::Env(_)) {
+                let inner = from + skip..close;
+                if !self.s[inner.clone()].trim().is_empty() {
+                    spans.push(InlineSpan { kind: Inline::Latex, outer: from..end, inner });
+                }
+            }
+        }
+        Some(end)
     }
 }
 
@@ -659,6 +710,121 @@ impl<'a> CharOf<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::schema::GlyphConfig;
+    use crate::render::conceal::{ConcealCtx, ConcealMap};
+    use crate::render::markdown::block::BlockKind;
+
+    #[test]
+    fn math_spans_cover_delimiters_and_body() {
+        for (line, outer, inner) in [
+            ("$x$", 0..3, 1..2),
+            (r"\(x\)", 0..5, 2..3),
+            (r"see \[x\] here", 4..9, 6..7),
+            ("a $$x$$ b", 2..7, 4..5),
+            (r"\% $x$", 3..6, 4..5),
+            ("é🙂 $λ$", 3..6, 4..5),
+            (r"$\verb|$|$", 0..10, 1..9),
+            (r"$a\$b$", 0..6, 1..5),
+        ] {
+            let spans = math_spans(line, TexCont::None);
+            assert_eq!(spans.len(), 1, "{line:?}");
+            assert_eq!(spans[0].kind, Inline::Latex);
+            assert_eq!((spans[0].outer.clone(), spans[0].inner.clone()), (outer, inner), "{line:?}");
+        }
+
+        let spans = math_spans(r"$a$\(b\)", TexCont::None);
+        assert_eq!(spans.iter().map(|span| span.outer.clone()).collect::<Vec<_>>(), [0..3, 3..8]);
+    }
+
+    #[test]
+    fn math_spans_skip_raw_source() {
+        for line in [
+            r"\$5 and \$6", "$x", r"\(x", "% $x$", "$x % y$", r"\verb|$x$|",
+            r"\verb§$x$§", r"\begin{verbatim} $x$", r"\begin{minted}{tex} $x$",
+            "$$x$$", " \t$$x$$ b", r" \[x\]", "a $$x", r"a \[x", "$$", "$ $",
+            "a $$$$", r"\(\)", r"a \[ \]", r"a \[x $$", r"a $$x\]",
+        ] {
+            assert!(math_spans(line, TexCont::None).is_empty(), "{line:?}");
+        }
+        for (entering, line) in [
+            (TexCont::DisplayBracket, r"\] and $y$"),
+            (TexCont::DisplayDollars, "$$ and $y$"),
+            (TexCont::MathEnv(0), r"\end{equation} and $y$"),
+            (TexCont::Verbatim(0), r"\end{verbatim} and $y$"),
+            (TexCont::MathEnv(u8::MAX), "$y$"),
+            (TexCont::Verbatim(u8::MAX), "$y$"),
+        ] {
+            assert!(math_spans(line, entering).is_empty(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn math_spans_keep_lines_with_leading_display_openers_raw() {
+        for line in [
+            r"\[x\] more", "$$x$$ more",
+            r" \[x\] and $y$", "\t$$x$$ and $y$",
+            r"\begin{equation}x\end{equation} and $y$",
+            r"\begin{align*}x\end{align*} and $y$",
+        ] {
+            assert!(math_spans(line, TexCont::None).is_empty(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn math_spans_resume_after_regions_opened_and_closed_on_the_line() {
+        for line in [
+            r"\begin{verbatim} $x$ \end{verbatim} $y$",
+            r"see \begin{equation} $x$ \end{equation} $y$",
+            r"\begin{math} x \end{math} $y$",
+        ] {
+            let spans = math_spans(line, TexCont::None);
+            assert_eq!(spans.len(), 1, "{line:?}");
+            assert_eq!(spans[0].outer, line.len() - 3..line.len(), "{line:?}");
+        }
+
+        let line = r"see \[a \verb|\]| b\] $y$";
+        let spans = math_spans(line, TexCont::None);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(&line[spans[0].inner.clone()], r"a \verb|\]| b");
+        assert_eq!(&line[spans[1].inner.clone()], "y");
+    }
+
+    #[test]
+    fn math_spans_are_ordered_and_in_bounds() {
+        let alphabet = ['$', '\\', '(', ')', '{', '}', '[', ']', '%', 'a', ' ', 'x', 'é', '🙂'];
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize
+        };
+        for _ in 0..4000 {
+            let len = next() % 80;
+            let line: String = (0..len).map(|_| alphabet[next() % alphabet.len()]).collect();
+            let (scanned, _) = scan(&line, TexCont::None);
+            let mut end = 0;
+            for span in math_spans(&line, TexCont::None) {
+                assert!(end <= span.outer.start && span.outer.end <= len, "{line:?}: {:?} inside {:?}", span.inner, span.outer);
+                assert!(span.outer.start < span.inner.start && span.inner.start < span.inner.end
+                    && span.inner.end < span.outer.end, "{line:?}: {:?} inside {:?}", span.inner, span.outer);
+                assert!(scanned.tokens.iter().any(|token| token.class == Class::Math && token.range == span.outer),
+                    "{line:?}: {:?} inside {:?}", span.inner, span.outer);
+                end = span.outer.end;
+            }
+        }
+    }
+
+    #[test]
+    fn math_spans_render_through_conceal_map() {
+        let line = r"Let $\alpha + \beta$ be 🙂 \(λ + \usermacro + \$\)";
+        let theme = Theme::default();
+        let ctx = ConcealCtx { glyphs: &GlyphConfig::default(), theme: &theme, measure: 80, tab_width: 2 };
+        let spans = math_spans(line, TexCont::None);
+        let map = ConcealMap::build(line, &BlockKind::Paragraph, &spans, &ctx);
+        assert_eq!(map.render(line, &style_line(line, TexCont::None, &theme)).0,
+            r"Let α + β be 🙂 λ + \usermacro + $");
+    }
 
     /// Each token of `line` entered in `cont`, as (text, class), and the
     /// state leaving it.
