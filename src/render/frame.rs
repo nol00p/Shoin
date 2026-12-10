@@ -4,6 +4,9 @@
 //! (block classification) and step 5 (inline), concealment in step 6 — all of
 //! which slot in where the row `Span` is currently built raw.
 
+use std::cell::{Cell, OnceCell};
+use std::rc::Rc;
+
 use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -346,18 +349,18 @@ fn render_pane(
     // line can hang its revealed markers into the reserved gutter.
     // Its chars are collected once too: each row is a window into them, and a
     // long line wraps to many rows.
-    let mut current: Option<(usize, DisplayLine, Vec<char>)> = None;
+    let mut current: Option<(usize, Rc<Shown>)> = None;
     // The lines this pane's closed folds hide, to say how many after each
     // fold's line. Folds only: a laid-out display block hides lines too, but
     // they are not folded, and `j` steps through them.
     let folded = cache.folded().clone();
     // The cursor line's chars, kept when the loop moves past it, for placing
     // the caret below without collecting the line a second time.
-    let mut cursor_chars: Option<Vec<char>> = None;
-    let mut leave = |current: &mut Option<(usize, DisplayLine, Vec<char>)>| {
-        if let Some((l, _, chars)) = current.take() {
+    let mut cursor_chars: Option<Rc<Shown>> = None;
+    let mut leave = |current: &mut Option<(usize, Rc<Shown>)>| {
+        if let Some((l, shown)) = current.take() {
             if l == cursor.line {
-                cursor_chars = Some(chars);
+                cursor_chars = Some(shown);
             }
         }
     };
@@ -412,15 +415,14 @@ fn render_pane(
             leave(&mut current);
             continue;
         }
-        let is_first_row = current.as_ref().is_none_or(|(l, _, _)| *l != row.line());
+        let is_first_row = current.as_ref().is_none_or(|(l, _)| *l != row.line());
         if is_first_row {
             leave(&mut current);
-            let d = display_line_of(app, doc, &cache, row.line(), focused);
-            let chars = d.text.chars().collect();
-            current = Some((row.line(), d, chars));
+            current = Some((row.line(), display_line_of(app, doc, &cache, row.line(), focused)));
         }
-        let (_, d, chars) = current.as_ref().unwrap();
-        let mut spans = window_spans(chars, &d.spans, row.start_col, row.end_col);
+        let (_, shown) = current.as_ref().unwrap();
+        let chars = &shown.chars;
+        let mut spans = window_spans(chars, &shown.line.spans, row.start_col, row.end_col);
         let at = row_phase(chars, row.start_col, row.end_col, cfg.editor.tab_width);
         let left = line_left(app, &cache, &lay, row.line(), row.start_col);
         // A wrapped list continuation is pushed right to sit under the item's
@@ -541,10 +543,16 @@ fn render_pane(
     let hang = vr.map(|r| hang_x(app, &cache, &lay, &r)).unwrap_or(0);
     // The cursor line is drawn raw, so the chars the loop drew it from are its
     // source; it was drawn whenever its row is on screen, as it is here.
-    let line_text =
-        cursor_chars.unwrap_or_else(|| doc.buffer.line_text(cursor.line).chars().collect());
-    let prefix = char_window(&line_text, row_start, row_start + cursor_offset);
-    let at = row_phase(&line_text, row_start, row_end, cfg.editor.tab_width);
+    let collected: Vec<char>;
+    let line_text: &[char] = match &cursor_chars {
+        Some(shown) => &shown.chars,
+        None => {
+            collected = doc.buffer.line_text(cursor.line).chars().collect();
+            &collected
+        }
+    };
+    let prefix = char_window(line_text, row_start, row_start + cursor_offset);
+    let at = row_phase(line_text, row_start, row_end, cfg.editor.tab_width);
     let left = line_left(app, &cache, &lay, cursor.line, row_start);
 
     // The same alignment the render loop drew this row with, so the caret
@@ -559,11 +567,11 @@ fn render_pane(
     let extra = match align {
         TextAlign::Left => 0,
         TextAlign::Center | TextAlign::Right => {
-            let row_text = char_window(&line_text, row_start, row_end);
+            let row_text = char_window(line_text, row_start, row_end);
             align::align_offset(align, text_width_from(&row_text, at, cfg.editor.tab_width), row_width)
         }
         TextAlign::Justified => {
-            let row_text = char_window(&line_text, row_start, row_end);
+            let row_text = char_window(line_text, row_start, row_end);
             let gaps = align::justify_gaps(&row_text, at, row_width, cfg.editor.tab_width);
             align::justify_offset(&gaps, cursor_offset)
         }
@@ -2230,10 +2238,87 @@ fn icon_color(theme: &crate::render::theme::Theme, kind: IconKind) -> ThemeColor
 /// it. For an active or conceal-disabled line the text equals the source; for a
 /// concealed line the markers are gone and the spans are re-indexed onto the
 /// shorter string.
+#[derive(PartialEq)]
 struct DisplayLine {
     text: String,
     spans: Vec<StyledSpan>,
 }
+
+/// One line as a frame draws it, with its chars collected once: each of the
+/// line's rows is a window into them.
+pub(crate) struct Shown {
+    line: DisplayLine,
+    chars: Vec<char>,
+    charge: Option<ShownCharge>,
+}
+
+impl Shown {
+    fn new(line: DisplayLine) -> Self {
+        let chars = line.text.chars().collect();
+        Self { line, chars, charge: None }
+    }
+}
+
+/// The heap allocations retained by one form. Shared forms hold one charge,
+/// released when the last reference goes away, including on entry rebuilds.
+struct ShownCharge {
+    used: Rc<Cell<usize>>,
+    bytes: usize,
+}
+
+impl Drop for ShownCharge {
+    fn drop(&mut self) {
+        self.used.set(self.used.get() - self.bytes);
+    }
+}
+
+/// A long line's [`Shown`] forms with no overlay on them, raw and concealed,
+/// kept on its [`LineEntry`](crate::render::cache::LineEntry) so that a frame
+/// that draws it as the last one did does not conceal the whole line again.
+/// Each is made by the first frame that needs it. Nothing it is made from (the
+/// entry's source, styled spans and conceal map) changes while the entry
+/// lives, and a rebuilt entry starts with an empty memo.
+#[derive(Default)]
+pub(crate) struct ShownMemo {
+    raw: OnceCell<Rc<Shown>>,
+    concealed: OnceCell<Rc<Shown>>,
+}
+
+impl ShownMemo {
+    fn get_or_make(&self, concealed: bool, used: &Rc<Cell<usize>>, make: impl FnOnce() -> DisplayLine) -> Rc<Shown> {
+        let (slot, other) = if concealed { (&self.concealed, &self.raw) } else { (&self.raw, &self.concealed) };
+        if let Some(shown) = slot.get() {
+            return shown.clone();
+        }
+        let line = make();
+        if let Some(same) = other.get().filter(|other| other.line == line) {
+            let _ = slot.set(same.clone());
+            return same.clone();
+        }
+        let mut shown = Shown::new(line);
+        let bytes = shown.line.text.capacity()
+            + shown.line.spans.capacity() * size_of::<StyledSpan>()
+            + shown.chars.capacity() * size_of::<char>()
+            + size_of::<Shown>() + 2 * size_of::<usize>();
+        if bytes <= SHOWN_BUDGET - used.get() {
+            used.set(used.get() + bytes);
+            shown.charge = Some(ShownCharge { used: used.clone(), bytes });
+            let shown = Rc::new(shown);
+            let _ = slot.set(shown.clone());
+            return shown;
+        }
+        Rc::new(shown)
+    }
+}
+
+/// A document can keep 32 MiB of shown forms. That leaves room for both
+/// forms of the huge-paragraph benchmark while bounding the extra memory
+/// as more long lines scroll into view.
+const SHOWN_BUDGET: usize = 32 * 1024 * 1024;
+
+/// The shortest line, in bytes, whose [`ShownMemo`] is filled: a shorter one
+/// is drawn in microseconds, and keeping its forms would only cost memory.
+const MEMO_BYTES: usize = 16 * 1024;
 
 /// Turn one cached line into its display form for THIS frame: the parse comes
 /// from the cache, and everything frame-local — focus dim, the command-box dim,
@@ -2242,24 +2327,52 @@ struct DisplayLine {
 /// The overlays are applied in SOURCE coordinates, before concealment remaps
 /// them, which is what lets a search match inside `**bold**` land on the right
 /// display column with no coordinate arithmetic here.
+///
+/// With no overlay on the line, a long one's form comes from its
+/// [`ShownMemo`].
 fn display_line_of(
     app: &App,
     doc: &crate::app::BufferState,
     cache: &RenderCache,
     line: usize,
     focused: bool,
-) -> DisplayLine {
+) -> Rc<Shown> {
     // Overlays that follow the CURSOR (focus dim, the Visual selection) apply
     // only in the focused pane; ones that follow the TEXT (search matches)
     // apply wherever that text is shown. `doc` is what tells the two apart when
     // the same document is open in several panes.
     let Some(entry) = cache.entry(line) else {
-        return DisplayLine {
-            text: String::new(),
-            spans: Vec::new(),
-        };
+        return Rc::new(Shown::new(DisplayLine { text: String::new(), spans: Vec::new() }));
     };
     let source = &entry.source;
+    // Raw 1:1 when the line is active, when the user turned concealment off, or
+    // for non-Markdown buffers — the active-line invariant (`render::conceal`)
+    // plus its escape hatch.
+    // The cache settled that when it built this frame's row index.
+    let concealed = cache.is_concealed(line);
+    let focus = app.focus_region.as_ref().filter(|_| focused);
+    let spotlight = matches!(app.mode, Mode::Command(_) | Mode::Search { .. }) || app.finder.is_some();
+    // A search match is a property of the TEXT, so it lights up in every pane
+    // showing this document.
+    let matches = app.search_highlights(doc, line, source);
+    let substitute = if focused { app.substitute_highlight(line) } else { None };
+    let selecting = focused && !concealed && matches!(app.mode, Mode::Visual | Mode::VisualLine);
+
+    if focus.is_none() && !spotlight && matches.is_empty() && substitute.is_none() && !selecting {
+        let make = || {
+            if concealed {
+                let (text, spans) = entry.cmap.render(source, &entry.styled);
+                DisplayLine { text, spans }
+            } else {
+                DisplayLine { text: source.clone(), spans: entry.styled.clone() }
+            }
+        };
+        if source.len() < MEMO_BYTES {
+            return Rc::new(Shown::new(make()));
+        }
+        return entry.shown.get_or_make(concealed, &cache.shown_bytes, make);
+    }
+
     let mut styled = entry.styled.clone();
     // Counted once: a long line is not cheap to count, and every overlay
     // below wants its length.
@@ -2269,47 +2382,35 @@ fn display_line_of(
     // follows the CURSOR, so it belongs to the focused pane only. Applied in
     // SOURCE coordinates so concealment's remap carries it through, and to both
     // active and concealed lines alike.
-    if let Some(region) = app.focus_region.as_ref().filter(|_| focused) {
+    if let Some(region) = focus {
         apply_focus_dim(&mut styled, len, region, line);
     }
 
     // While a spotlight box is open — command, search, or the finder — dim the
     // whole buffer behind it so the box reads as the focus of attention.
-    if matches!(app.mode, Mode::Command(_) | Mode::Search { .. }) || app.finder.is_some() {
+    if spotlight {
         overlay_dim(&mut styled, 0..len);
     }
 
-    // A search match is a property of the TEXT, so it lights up in every pane
-    // showing this document.
     // Highlight every search match on this line (source coords, pre-conceal).
     // All of a line's matches are painted in one pass: one pass per match
     // rebuilt the line's spans thousands of times on a long line.
-    let matches = app.search_highlights(doc, line, source);
     let theme = &app.theme;
     overlay_all(&mut styled, &matches, |style| paint(style, theme.search_match, theme.search_match_fg));
-    if focused {
-        if let Some(range) = app.substitute_highlight(line) {
-            overlay(&mut styled, range, |style| paint(style, theme.selection, theme.selection_fg));
-        }
+    if let Some(range) = substitute {
+        overlay(&mut styled, range, |style| paint(style, theme.selection, theme.selection_fg));
     }
 
-    // Raw 1:1 when the line is active, when the user turned concealment off, or
-    // for non-Markdown buffers — the active-line invariant (`render::conceal`)
-    // plus its escape hatch.
-    // The cache settled that when it built this frame's row index.
-    if !cache.is_concealed(line) {
+    if !concealed {
         // A Visual selection paints its background over the raw text.
         if let Some((s, e)) = selection_cols(app, line, len).filter(|_| focused) {
             overlay(&mut styled, s..e, |style| paint(style, theme.selection, theme.selection_fg));
         }
-        return DisplayLine {
-            text: source.clone(),
-            spans: styled,
-        };
+        return Rc::new(Shown::new(DisplayLine { text: source.clone(), spans: styled }));
     }
 
     let (text, spans) = entry.cmap.render(source, &styled);
-    DisplayLine { text, spans }
+    Rc::new(Shown::new(DisplayLine { text, spans }))
 }
 
 /// The selected char columns on `line`, if a Visual selection covers it.
@@ -4671,6 +4772,111 @@ mod tests {
             assert_eq!(all[first].trim(), "- $abcdefghij\\,", "stable_gutter {stable}");
             assert_eq!(all[first + 1].trim(), "$tailtailtail", "stable_gutter {stable}");
         }
+    }
+
+    /// A long line's drawn form is kept on its cache entry between frames
+    /// ([`ShownMemo`]). Each frame must still paint what an empty cache
+    /// paints: after an edit inside the line, a resize, the cursor coming onto
+    /// the line and leaving it, and a search lighting it up and ending.
+    #[test]
+    fn a_kept_long_line_paints_what_a_cold_cache_does() {
+        let unit = "a *b* `c` ~~d~~ [e](f) **g** ";
+        let long = unit.repeat(MEMO_BYTES / unit.len() + 1);
+        let mut app = app_with(&format!("first\n{long}\nlast\n"));
+        let check = |app: &App, (w, h): (u16, u16), what: &str| {
+            let warm = render_to(app, w, h);
+            let kept = app.cache.borrow().entry(1).is_some_and(|e| {
+                e.shown.concealed.get().is_some() || e.shown.raw.get().is_some()
+            });
+            *app.cache.borrow_mut() = RenderCache::default();
+            let cold = render_to(app, w, h);
+            assert_eq!(warm, cold, "{what}");
+            kept
+        };
+        let size = (100, 40);
+        let _ = render_to(&app, size.0, size.1);
+        assert!(check(&app, size, "drawn twice"), "the long line's form is kept");
+
+        // An edit inside it, with the cursor elsewhere, so it stays concealed.
+        let _ = render_to(&app, size.0, size.1);
+        app.buffer.insert_str(Cursor::new(1, 40), "**new** [x](y) ");
+        app.refresh_blocks();
+        app.buffer.cursor = Cursor::new(0, 0);
+        check(&app, size, "after an edit inside the line");
+
+        let _ = render_to(&app, size.0, size.1);
+        check(&app, (60, 30), "after a resize");
+
+        // Onto the line, which shows it raw, and off it again.
+        let _ = render_to(&app, size.0, size.1);
+        app.buffer.cursor = Cursor::new(1, 3);
+        app.active = crate::render::conceal::ActiveSet { start: 1, end: 1 };
+        assert!(check(&app, size, "with the cursor on the line"), "the raw form is kept");
+        let _ = render_to(&app, size.0, size.1);
+        app.buffer.cursor = Cursor::new(2, 0);
+        app.active = crate::render::conceal::ActiveSet { start: 2, end: 2 };
+        check(&app, size, "with the cursor off it again");
+
+        // A search paints over the kept form, and its end takes the paint off.
+        let _ = render_to(&app, size.0, size.1);
+        let pattern = crate::text::pattern::Pattern::compile("g", false, None).unwrap();
+        app.search = Some(crate::app::Search::new("g".into(), false, pattern));
+        let lit = render_to(&app, size.0, size.1);
+        check(&app, size, "while searching");
+        let _ = render_to(&app, size.0, size.1);
+        app.search = None;
+        let plain = render_to(&app, size.0, size.1);
+        assert_ne!(lit, plain, "the search lit something up");
+        check(&app, size, "after the search");
+    }
+
+    #[test]
+    fn kept_forms_fit_the_document_budget() {
+        use crate::render::conceal::ActiveSet;
+
+        let plain = "p".repeat(96 * 1024);
+        let mut app = app_with(&format!("first\n{}", format!("{plain} **bold**\n").repeat(40)));
+        app.config.layout.conceal = true;
+        let mut cache = RenderCache::default();
+        for concealed in [true, false] {
+            app.active = if concealed {
+                ActiveSet { start: 0, end: 0 }
+            } else {
+                ActiveSet { start: 1, end: 40 }
+            };
+            cache.sync(&app, 80);
+            for line in 1..=40 {
+                assert_eq!(cache.is_concealed(line), concealed);
+                let _ = display_line_of(&app, &app, &cache, line, true);
+                assert!(cache.shown_bytes.get() <= SHOWN_BUDGET);
+            }
+        }
+        let first = &cache.entry(1).unwrap().shown;
+        assert!(!Rc::ptr_eq(first.raw.get().unwrap(), first.concealed.get().unwrap()));
+        assert!(cache.entry(40).unwrap().shown.raw.get().is_none());
+        assert!(cache.shown_bytes.get() > SHOWN_BUDGET - 1024 * 1024);
+        cache.sync(&app, 81);
+        assert_eq!(cache.shown_bytes.get(), 0, "rebuilt entries release the budget");
+    }
+
+    #[test]
+    fn identical_raw_and_concealed_lines_share_one_kept_form() {
+        let prose = "plain prose ";
+        let mut app = app_with(&format!("first\n{}\n", prose.repeat(MEMO_BYTES / prose.len() + 1)));
+        app.config.layout.conceal = true;
+        let mut cache = RenderCache::default();
+        cache.sync(&app, 80);
+        assert!(cache.is_concealed(1));
+        let concealed = display_line_of(&app, &app, &cache, 1, true);
+        let bytes = cache.shown_bytes.get();
+        assert!(bytes > 0);
+
+        app.active = crate::render::conceal::ActiveSet { start: 1, end: 1 };
+        cache.sync(&app, 80);
+        assert!(!cache.is_concealed(1));
+        let raw = display_line_of(&app, &app, &cache, 1, true);
+        assert!(Rc::ptr_eq(&raw, &concealed));
+        assert_eq!(cache.shown_bytes.get(), bytes);
     }
 
     /// A warm cache must paint exactly what a cold one paints. This is the

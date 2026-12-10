@@ -136,7 +136,7 @@ pub fn style_line_with(
             style: body,
         };
         // Every kind reaching here allows inline styling of its body.
-        out.extend(inline::to_styled(line, spans, &body_base, theme));
+        inline::to_styled(len, spans, &body_base, theme, &mut out);
     }
     out
 }

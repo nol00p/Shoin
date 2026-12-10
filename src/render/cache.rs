@@ -97,6 +97,9 @@ pub struct LineEntry {
     /// last computed. Kept while the block is shown raw, so leaving it costs
     /// nothing when it did not change.
     math: Option<MathLayout>,
+    /// How a long line is drawn when no overlay is on it, kept for the next
+    /// frame (`frame::display_line_of`).
+    pub(crate) shown: crate::render::frame::ShownMemo,
 }
 
 /// A display math block laid out over several rows (`render::math::layout`).
@@ -209,6 +212,8 @@ impl StyleKey {
 
 #[derive(Default)]
 pub struct RenderCache {
+    /// Total heap bytes charged by kept display forms in this document.
+    pub(crate) shown_bytes: std::rc::Rc<std::cell::Cell<usize>>,
     /// Boxed so the splice that follows a line-count change moves pointers,
     /// not whole entries, along the rest of the document.
     entries: Vec<Option<Box<LineEntry>>>,
@@ -1559,6 +1564,7 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, tex: TexCo
         embed_diagrams,
         id: 0,
         math: None,
+        shown: Default::default(),
     }
 }
 
