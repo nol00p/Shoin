@@ -270,3 +270,52 @@ fn a_kept_cache_matches_a_fresh_one_after_tex_edits() {
         }
     }
 }
+
+/// Inline math, `$…$`, `\(…\)` and a display opener after text, is drawn
+/// off the cursor's line and shown as TeX on it; nothing in a comment or
+/// verbatim, and `\$` is a dollar sign.
+#[test]
+fn inline_tex_math_is_drawn_off_the_cursor() {
+    let text = "top\nso $\\alpha^2$ and \\(\\beta\\) and see \\[x_1\\] here\ncost \\$5 % $\\gamma$\n\\verb|$\\delta$|\nend\n";
+    let mut app = tex_app(text);
+    let screen = screen_of(&mut app, 60, 20).join("\n");
+    assert!(screen.contains("so α² and β and see x₁ here"), "{screen}");
+    assert!(screen.contains("cost \\$5 % $\\gamma$") && screen.contains("\\verb|$\\delta$|"), "{screen}");
+
+    feed(&mut app, "j");
+    let screen = screen_of(&mut app, 60, 20).join("\n");
+    assert!(screen.contains("so $\\alpha^2$ and \\(\\beta\\) and see \\[x_1\\] here"), "raw on the cursor:\n{screen}");
+    cmd(&mut app, ":set conceal off");
+    feed(&mut app, "j");
+    let screen = screen_of(&mut app, 60, 20).join("\n");
+    assert!(screen.contains("so $\\alpha^2$"), "conceal off:\n{screen}");
+}
+
+/// A small paper: inline math, `\[…\]`, `equation` and `align` with
+/// `\label` and `\tag`, drawn as one frame.
+#[test]
+fn a_small_paper_is_drawn() {
+    let paper = "\\section{Results}\nThe energy is $E = mc^2$. % note\n\\[\n  \\int_0^1 x^2 \\, dx = \\frac{1}{3}\n\\]\n\\begin{equation}\n  \\sum_{i=1}^{n} i = \\frac{n(n+1)}{2} \\label{eq:sum}\n\\end{equation}\n\\begin{align}\n  a &= b + c \\tag{1} \\\\\n  d &= \\alpha \\beta \\nonumber\n\\end{align}\nDone.\n";
+    let mut app = tex_app(paper);
+    app.buffer.cursor = Cursor::new(13, 0);
+    app.sync_after_input();
+    let rows = screen_of(&mut app, 60, 24);
+    let body: Vec<&str> = rows.iter().map(|r| r.trim()).filter(|r| !r.is_empty() && !r.contains("help")).collect();
+    assert_eq!(
+        body,
+        [
+            "\\section{Results}",
+            "The energy is E = mc². % note",
+            "¹        1",
+            "∫ x² dx = ─",
+            "₀        3",
+            "n      n(n + 1)",
+            "∑  i = ────────",
+            "i=1        2",
+            "a = b + c",
+            "d = αβ",
+            "Done.",
+        ],
+        "{rows:#?}"
+    );
+}

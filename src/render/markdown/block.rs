@@ -258,8 +258,9 @@ pub struct BlockCache {
     /// rebuild too.
     pub tab_width: usize,
     /// Whether the buffer was TeX when the cache was built. A TeX buffer has
-    /// no Markdown structure: every line is [`BlockKind::Blank`] or
-    /// [`BlockKind::Paragraph`] ([`classify_in`]). `:saveas` across `.tex`
+    /// no Markdown structure: every line is [`BlockKind::Blank`],
+    /// [`BlockKind::Paragraph`] or a TeX display block's
+    /// [`BlockKind::MathBlock`] ([`classify_in`]). `:saveas` across `.tex`
     /// means a rebuild.
     pub tex: bool,
     /// Whether a display math block is still open leaving the last line: the

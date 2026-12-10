@@ -309,7 +309,8 @@ fn a_tex_document_is_drawn_highlighted() {
     assert_eq!(buf[(x, y)].fg, rt(th.text));
     assert_eq!(fg_of(&buf, "\\%"), rt(th.syntax_keyword));
     assert_eq!(fg_of(&buf, "% note"), rt(th.syntax_comment));
-    assert_eq!(fg_of(&buf, "$a+b$"), rt(th.code));
+    // Drawn off the cursor's line (phase 2), in the math colour.
+    assert_eq!(fg_of(&buf, "a+b"), rt(th.code));
     assert_eq!(fg_of(&buf, "**not bold**"), rt(th.text), "Markdown stays text");
     assert_eq!(fg_of(&buf, "verbatim"), rt(th.syntax_function));
     let (x, y) = find(&buf, "% raw $x$");

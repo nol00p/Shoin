@@ -1397,10 +1397,17 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, tex: TexCo
         other => other,
     };
 
-    // A TeX line has no Markdown inline spans to scan: its math is all that
-    // conceals in TeX. Its own highlighter needs the state entering it.
+    // A TeX line has no Markdown inline spans: its inline math is all that
+    // conceals in TeX, and none on a display block's line, which is laid
+    // out whole or shown raw. Its highlighter needs the state entering it.
     let is_tex = doc.buffer.syntax == Syntax::Tex;
-    let inline = if block.allows_inline() && !is_tex {
+    let inline = if is_tex {
+        if block == BlockKind::MathBlock {
+            Vec::new()
+        } else {
+            crate::render::tex::math_spans(&source, tex)
+        }
+    } else if block.allows_inline() {
         markdown::inline::scan_styled(&source, &cfg.markdown)
     } else {
         Vec::new()
