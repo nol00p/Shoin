@@ -1020,6 +1020,12 @@ impl RenderCache {
         self.measure
     }
 
+    /// The preview geometry used by the current row index.
+    #[cfg(test)]
+    pub fn preview_size(&self) -> Size {
+        self.indexed.as_ref().map_or(Size::new(self.measure, 0), |key| key.preview_size)
+    }
+
     /// Row indexes built since startup.
     #[cfg(test)]
     pub fn indexes(&self) -> u64 {
