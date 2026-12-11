@@ -383,7 +383,7 @@ impl App {
         if self.buffer.syntax != crate::text::buffer::Syntax::Tex {
             return false;
         }
-        self.notify(format!("{what}: not available in .tex files"), FlashKind::Info);
+        self.notify(format!("{what}: not available in .tex files"), FlashKind::Error);
         true
     }
 
