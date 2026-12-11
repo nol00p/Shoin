@@ -231,9 +231,9 @@ pub fn fit(info: Info, max_cols: u16, max_rows: u16) -> (u16, u16) {
 /// and scaling that would make labels too small to read.
 pub(crate) fn mermaid_picture(
     bytes: Arc<[u8]>,
-    measure: u16,
+    max_cols: u16,
+    max_rows: u16,
 ) -> Option<crate::transclude::preview::Picture> {
-    const MAX_ROWS: u16 = 20;
     const MAX_DIMENSION: u32 = 4096;
     const MAX_PIXELS: u64 = 8 * 1024 * 1024;
     const PIXELS_PER_COL: u32 = 8;
@@ -248,8 +248,8 @@ pub(crate) fn mermaid_picture(
         return None;
     }
     let natural_cols = info.width.div_ceil(PIXELS_PER_COL) as u16;
-    let (cols, rows) = fit(info, measure.min(natural_cols), MAX_ROWS);
-    if cols < 4 || cols < natural_cols.div_ceil(2) || rows == 0 {
+    let (cols, rows) = fit(info, max_cols.min(natural_cols), max_rows);
+    if cols < 4 || cols < natural_cols.div_ceil(3) || rows == 0 {
         return None;
     }
     let id = kitty_id(&bytes);
@@ -451,11 +451,19 @@ mod tests {
         bytes[16..20].copy_from_slice(&400u32.to_be_bytes());
         bytes[20..24].copy_from_slice(&100u32.to_be_bytes());
         let bytes: Arc<[u8]> = bytes.into();
-        let picture = mermaid_picture(bytes.clone(), 50).unwrap();
-        assert_eq!((picture.cols, picture.rows), (50, 6));
-        assert!(Arc::ptr_eq(&picture.payload, &bytes));
-        assert!(mermaid_picture(bytes, 20).is_none());
-        assert!(mermaid_picture(b"GIF89a\x20\x00\x10\x00".as_slice().into(), 50).is_none());
+        for (limit, expected) in [
+            ((30, 20), (30, 4)), // width
+            ((80, 3), (25, 3)),  // height
+            ((80, 30), (50, 6)), // natural size
+            ((17, 30), (17, 2)), // one-third floor
+        ] {
+            let picture = mermaid_picture(bytes.clone(), limit.0, limit.1).unwrap();
+            assert_eq!((picture.cols, picture.rows), expected);
+            assert!(Arc::ptr_eq(&picture.payload, &bytes));
+        }
+        assert!(mermaid_picture(bytes.clone(), 16, 30).is_none());
+        assert!(mermaid_picture(bytes, 80, 0).is_none());
+        assert!(mermaid_picture(b"GIF89a\x20\x00\x10\x00".as_slice().into(), 50, 20).is_none());
     }
 
     #[test]

@@ -15,6 +15,31 @@ use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use ratatui::style::Style;
+use ratatui::text::Span;
+use unicode_width::UnicodeWidthStr;
+
+/// Cell widths as ratatui draws them, one extended grapheme at a time.
+pub(crate) fn row_width(text: &str) -> usize {
+    Span::raw(text).styled_graphemes(Style::default()).map(|g| g.symbol.width()).sum()
+}
+
+/// The longest whole-grapheme prefix that fits. Diagram rows are literal
+/// renderer output, which has already been checked for control characters.
+pub(crate) fn row_prefix(text: &str, cells: usize) -> (&str, usize) {
+    let mut end = 0;
+    let mut used = 0;
+    for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
+        let width = grapheme.symbol.width();
+        if used + width > cells {
+            break;
+        }
+        used += width;
+        end += grapheme.symbol.len();
+    }
+    (&text[..end], used)
+}
+
 pub(crate) const MAX_SOURCE_BYTES: usize = 32 * 1024;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_PNG_BYTES: usize = 1024 * 1024;
