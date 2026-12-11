@@ -12,11 +12,12 @@ the file.
 
 ## Inline math
 
-`$…$` off the cursor's line shows Unicode: Greek letters, operators,
-arrows, relations, fractions as `a⁄b`, roots as `√`, and sub- and
-superscripts. A script uses Unicode letters when every character in it has
-one; otherwise it is kept as written. On the cursor's line the TeX shows,
-with its dollar signs.
+`$…$` shows Unicode: Greek letters, operators, arrows, relations,
+fractions as `a⁄b`, roots as `√`, and sub- and superscripts. A script uses
+Unicode letters when every character in it has one; otherwise it is kept as
+written. In Normal mode the cursor stands on the symbols as on one
+character; in Insert mode the cursor's line shows the TeX, with its dollar
+signs (see [Live preview](live-preview.md)).
 
 ```text
 Inline: $e^x$, $x_\beta$, $A^T$, $\alpha \rightarrow \beta$, $\frac{a+b}{c}$, $\sqrt{2}$, $F_z$, $e^{i\pi}$, $\sin\theta$.

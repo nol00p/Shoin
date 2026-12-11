@@ -22,7 +22,7 @@ use super::App;
 pub enum Reveal {
     /// In Insert mode only. Normal mode draws it rendered.
     Insert,
-    /// In every mode, as before 0.3.
+    /// In every mode, as earlier versions did.
     Cursor,
 }
 
@@ -71,6 +71,15 @@ impl Rests {
             return None;
         }
         self.map.drawn_at(col)
+    }
+
+    fn rests_on(&self, col: usize) -> bool {
+        self.drawn_at(col) == Some(col)
+    }
+
+    /// The columns the cursor may rest on, in order.
+    fn cols(&self) -> Vec<usize> {
+        (0..self.len).filter(|&c| self.rests_on(c)).collect()
     }
 }
 
@@ -153,14 +162,17 @@ impl App {
     /// Once per input: a search's reveal ends when the cursor leaves its
     /// line, and in Normal mode the cursor on a rendered line is moved off a
     /// hidden character, onto the nearest it can rest on, looking forward
-    /// first. An undo, a mouse click or a line motion can leave it on one.
+    /// first: where its caret is drawn. An undo, a mouse click or a line
+    /// motion can leave it on one. Esc out of Insert looks back, as its step
+    /// back means: `**bold**` typed and left ends on the d.
     pub(super) fn settle_reveal(&mut self) {
         let here = (self.focus_pane, self.current(), self.buffer.cursor.line);
         if self.revealed.is_some_and(|r| (r.pane, r.doc, r.line) != here) {
             self.revealed = None;
         }
+        let left_insert = std::mem::replace(&mut self.was_insert, matches!(self.mode, Mode::Insert));
         if matches!(self.mode, Mode::Normal) && !self.view && self.cursor_line_rendered() {
-            self.rest_cursor(Toward::Forward, false);
+            self.rest_cursor(if left_insert { Toward::Back } else { Toward::Forward }, left_insert);
         }
     }
 
@@ -186,8 +198,7 @@ impl App {
     /// mode renders it; `None` when it is shown raw or has nowhere to rest,
     /// and every column will do.
     fn rest_cols(&self, line: usize) -> Option<Vec<usize>> {
-        let rests = self.rests(line)?;
-        Some((0..rests.len).filter(|&c| rests.drawn_at(c) == Some(c)).collect())
+        Some(self.rests(line)?.cols())
     }
 
     /// Where the cursor may rest on `line` while Normal mode renders it:
@@ -198,7 +209,7 @@ impl App {
         }
         let (source, map) = crate::render::cache::line_conceal(self, line)?;
         let rests = Rests { body: map.body_start(&source).unwrap_or(0), len: source.chars().count(), map };
-        (0..rests.len).any(|c| rests.drawn_at(c) == Some(c)).then_some(rests)
+        (0..rests.len).any(|c| rests.rests_on(c)).then_some(rests)
     }
 
     /// Move the cursor off a hidden character of its rendered line, onto the
@@ -207,18 +218,27 @@ impl App {
     /// keeps its own.
     fn rest_cursor(&mut self, toward: Toward, goal: bool) {
         let at = self.buffer.cursor;
-        let Some(cols) = self.rest_cols(at.line) else { return };
-        if at.col >= self.buffer.line_len(at.line) || cols.binary_search(&at.col).is_ok() {
+        let Some(rests) = self.rests(at.line) else { return };
+        if at.col >= rests.len {
             return;
         }
-        let i = cols.partition_point(|&c| c < at.col);
-        let after = cols.get(i).copied();
-        let before = i.checked_sub(1).map(|i| cols[i]);
-        let Some(col) = (match toward {
-            Toward::Forward => after.or(before),
-            Toward::Back => before.or(after),
-        }) else {
-            return;
+        let col = match rests.drawn_at(at.col) {
+            Some(col) if col == at.col => return,
+            // Inside math drawn in its place: on the math.
+            Some(col) => col,
+            None => {
+                let cols = rests.cols();
+                let i = cols.partition_point(|&c| c < at.col);
+                let after = cols.get(i).copied();
+                let before = i.checked_sub(1).map(|i| cols[i]);
+                let Some(col) = (match toward {
+                    Toward::Forward => after.or(before),
+                    Toward::Back => before.or(after),
+                }) else {
+                    return;
+                };
+                col
+            }
         };
         if goal {
             self.buffer.cursor.set_col(col);

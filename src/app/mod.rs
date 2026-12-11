@@ -284,6 +284,9 @@ pub struct App {
     /// The line a search hit in hidden text revealed in edit mode
     /// (`App::reveal_search_hit`), while the cursor stays on it.
     revealed: Option<reveal::Revealed>,
+    /// The last input left Insert mode on: Esc's step back onto a hidden
+    /// marker looks back for drawn text (`App::settle_reveal`).
+    was_insert: bool,
     /// A read-only motion moved the view this input, already within the
     /// text: `sync_after_input` has nothing left to clamp.
     reading_clamped: bool,
@@ -1004,6 +1007,7 @@ impl App {
             reading: HashMap::new(),
             search_landing: None,
             revealed: None,
+            was_insert: false,
             reading_clamped: false,
             goal_kept: false,
             embed_mode: crate::transclude::Mode::parse(&config.transclude.embed)

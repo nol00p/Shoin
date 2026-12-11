@@ -52,9 +52,10 @@ Markdown structure, so a `.tex` file has none of them, and nothing to fold.
 
 ## Math
 
-Math is drawn the way [Math](math.md) draws it in Markdown: off the
-cursor's line it shows as Unicode or laid out over several rows, and on the
-cursor's line it shows its TeX, so you edit what is in the file.
+Math is drawn the way [Math](math.md) draws it in Markdown: as Unicode or
+laid out over several rows, and as its TeX where you edit it, so you edit
+what is in the file. `layout.reveal` decides when that is, as in Markdown
+(see [Live preview](live-preview.md)).
 
 - Inline math, `$…$` and `\(…\)`, turns into its one-line Unicode form:
   `$\alpha^2$` shows as `α²`.
