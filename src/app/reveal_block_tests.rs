@@ -515,3 +515,48 @@ fn with_reveal_cursor_operators_act_on_the_source() {
     feed(&mut app, "ugg2jdd");
     assert_eq!(text(&app), MATRIX.replacen("$$\n", "", 1));
 }
+
+fn tall(rows: usize) -> String {
+    let rows: Vec<_> = (0..rows).map(|i| format!("v{i:02} & w{i:02}")).collect();
+    let tail: Vec<_> = (0..30).map(|i| format!("tail {i}")).collect();
+    format!("Top\n\n$$\n\\begin{{pmatrix}}\n{}\n\\end{{pmatrix}}\n$$\n{}", rows.join(" \\\\\n"), tail.join("\n"))
+}
+
+#[test]
+fn zt_zz_and_zb_place_the_drawn_row() {
+    let mut app = app(&tall(30));
+    let top = on(&mut app, "Top").y;
+    feed(&mut app, "22j");
+    on(&mut app, "v20");
+    let mut at = |keys: &str| {
+        feed(&mut app, keys);
+        on(&mut app, "v20").y
+    };
+    let (zt, zb, zz) = (at("zt"), at("zb"), at("zz"));
+    assert_eq!(zt, top);
+    let height = app.viewport_height() as u16;
+    assert_eq!(zb, top + height - 1);
+    assert_eq!(zz, top + (height - 1) / 2);
+}
+
+#[test]
+fn an_unfocused_pane_keeps_its_drawn_row() {
+    let mut app = app(&tall(30));
+    app.term_size = (120, 20);
+    app.on_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    feed(&mut app, "v");
+    feed(&mut app, "22j");
+    let caret = on(&mut app, "v20");
+    let half = |x: u16| usize::from(x >= 60);
+    let shown = |rows: &[String], side: usize| -> Vec<String> {
+        // The status line below is the focused pane's.
+        rows[..rows.len() - 1].iter().map(|row| row.chars().skip(side * 60).take(60).collect()).collect()
+    };
+    let (_, before) = draw(&mut app);
+    let pane = shown(&before, half(caret.x));
+    app.on_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    feed(&mut app, "w");
+    let (moved, after) = draw(&mut app);
+    assert_ne!(half(moved.x), half(caret.x), "focus moved to the other pane");
+    assert_eq!(shown(&after, half(caret.x)), pane, "{}", after.join("\n"));
+}

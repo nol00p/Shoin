@@ -322,10 +322,12 @@ fn render_pane(
         Cursor::new(line, pane.cursor.col.min(doc.buffer.line_len(line)))
     };
     let (cursor_row, cursor_offset) = cache.locate(cursor.line, cursor.col);
+    // An unfocused pane draws every line rendered, so the drawn row its
+    // cursor was left on still stands.
     let shown_row = if focused || app.view {
         view_row(app, &cache, cursor, cursor_row, app.reading_top(pane.id))
     } else {
-        cursor_row
+        kept_drawn_row(&cache, cursor, app.reading_top(pane.id)).unwrap_or(cursor_row)
     };
     let top = scroll_offset(
         shown_row,
@@ -1826,12 +1828,8 @@ fn view_row(app: &App, cache: &RenderCache, cursor: Cursor, cursor_row: usize, k
     if !app.cursor_line_rendered() {
         return cursor_row;
     }
-    if let Some(row) = kept.filter(|top| top.cursor.line == cursor.line).and_then(|top| kept_row(cache, &top)) {
-        if drawn_row(cache, row).is_some_and(|(line, index)| {
-            cache.drawn_source_line(line, index) == cursor.line
-        }) {
-            return row;
-        }
+    if let Some(row) = kept_drawn_row(cache, cursor, kept) {
+        return row;
     }
     // A source jump or Esc from Insert can land inside a block. Find the
     // drawing's row for that source line when one exists.
@@ -1849,6 +1847,15 @@ fn view_row(app: &App, cache: &RenderCache, cursor: Cursor, cursor_row: usize, k
         }
     }
     cursor_row
+}
+
+/// The drawn row `kept` holds while the cursor is still on that row's
+/// source line: where a Normal-mode cursor in a drawn block is shown.
+fn kept_drawn_row(cache: &RenderCache, cursor: Cursor, kept: Option<ReadingTop>) -> Option<usize> {
+    let row = kept.filter(|top| top.cursor.line == cursor.line).and_then(|top| kept_row(cache, &top))?;
+    drawn_row(cache, row)
+        .is_some_and(|(line, index)| cache.drawn_source_line(line, index) == cursor.line)
+        .then_some(row)
 }
 
 /// The line and row index of `row` when it is a drawn block's row, not
@@ -2061,9 +2068,15 @@ pub fn cursor_line_at(app: &App, area: Rect, to: crate::input::action::ScrollTo)
     }
     let height = (lay.height as usize).max(1);
     let pad = (cfg.editor.scroll_off as usize).min(height.saturating_sub(1) / 2);
-    let (first, last) = cache.line_rows(app.buffer.cursor.line);
     let (cursor_row, _) = cache.locate(app.buffer.cursor.line, app.buffer.cursor.col);
     let cursor_row = view_row(app, &cache, app.buffer.cursor, cursor_row, app.reading_top(app.focus_pane));
+    // On a drawn block's row in Normal mode, that row is the line `j` and
+    // `k` stepped to, so it is what goes to the top, middle or bottom.
+    let (first, last) = if !app.view && app.cursor_line_rendered() && drawn_row(&cache, cursor_row).is_some() {
+        (cursor_row, cursor_row)
+    } else {
+        cache.line_rows(app.buffer.cursor.line)
+    };
     let top = match to {
         ScrollTo::Top => first.saturating_sub(pad),
         ScrollTo::Middle => ((first + last) / 2).saturating_sub(height.saturating_sub(1) / 2),
