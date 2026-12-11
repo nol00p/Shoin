@@ -281,6 +281,12 @@ pub struct App {
     /// the Mermaid fence holding the hit shows its source, so the hit can be
     /// seen and highlighted, as in edit mode.
     pub(super) search_landing: Option<SearchLanding>,
+    /// The line a search hit in hidden text revealed in edit mode
+    /// (`App::reveal_search_hit`), while the cursor stays on it.
+    revealed: Option<reveal::Revealed>,
+    /// The last input left Insert mode on: Esc's step back onto a hidden
+    /// marker looks back for drawn text (`App::settle_reveal`).
+    was_insert: bool,
     /// A read-only motion moved the view this input, already within the
     /// text: `sync_after_input` has nothing left to clamp.
     reading_clamped: bool,
@@ -407,6 +413,9 @@ pub struct App {
     /// change height between frames. Edit mode only; read-only mode keeps
     /// its own (`reading`).
     pub(crate) scroll_anchors: RefCell<HashMap<PaneId, frame::ScrollAnchor>>,
+    /// The focused wheel caret's row in a preview, scoped to its pane,
+    /// document, revision and source cursor.
+    scroll_cursor: Option<(PaneId, usize, u64, frame::ScrollCursor)>,
     pub(crate) mermaid_revision: u64,
     export_result: Option<std::sync::mpsc::Receiver<anyhow::Result<crate::export::Completed>>>,
     /// Where the last frame put its pictures. Filled while the frame is built
@@ -543,6 +552,7 @@ struct DotMark {
 }
 
 pub use search::Search;
+pub use reveal::Reveal;
 
 /// An emphasis span the bold and italic toggles can strip, in char indexes
 /// into the rope (`inline::InlineSpan` counts from the start of its line).
@@ -913,6 +923,9 @@ mod visual;
 mod insert;
 mod prompts;
 mod search;
+mod reveal;
+#[cfg(test)]
+mod reveal_tests;
 mod substitute;
 #[cfg(test)]
 mod substitute_tests;
@@ -996,6 +1009,8 @@ impl App {
             edit_offered: false,
             reading: HashMap::new(),
             search_landing: None,
+            revealed: None,
+            was_insert: false,
             reading_clamped: false,
             goal_kept: false,
             embed_mode: crate::transclude::Mode::parse(&config.transclude.embed)
@@ -1046,6 +1061,7 @@ impl App {
             image_payloads: RefCell::default(),
             mermaid: RefCell::default(),
             scroll_anchors: RefCell::default(),
+            scroll_cursor: None,
             mermaid_revision: 0,
             export_result: None,
             painted: std::cell::RefCell::new((Vec::new(), (0, 0))),
@@ -1068,6 +1084,9 @@ impl App {
         // The cursor may open on a display block: the first frame shows all
         // of it raw, as every frame after an input event does.
         app.active = app.active_set(None);
+        // A file opens with the cursor at 1:1, which on `# Title` is a
+        // hidden `#`: on the text before the first frame and the first key.
+        app.before_frame();
         Ok(app)
     }
 
@@ -1105,6 +1124,11 @@ impl App {
             self.refresh_blocks();
             // A reload from disk moves the folds of the panes on that file.
             self.sync_folds();
+            // A file reloaded from disk, or anything else between inputs,
+            // can leave the cursor on a hidden character.
+            if self.needs_redraw {
+                self.before_frame();
+            }
             self.refresh_focus();
             let Some(frame) = crate::recover::frame() else { return Ok(crate::recover::Ended::Stopped) };
             self.sync_cursor_shape();
@@ -1233,48 +1257,53 @@ impl App {
             }
         };
         match candidate {
-            Ok(new) => {
-                let (keymap, warnings) = Keymap::from_config(&new.keys, &new.input.leader);
-                self.theme = Theme::from_config(&new.theme).unwrap_or_default();
-                self.keymap = keymap;
-                let was_mouse = self.config.input.mouse;
-                self.config = new;
-                self.mermaid.get_mut().reset();
-                self.mermaid_revision = self.mermaid_revision.wrapping_add(1);
-                // `[markdown] math` or `tab_width` may have changed: every
-                // document's kinds are rebuilt under the new values, and the
-                // active set widened over the blocks they now hold, before
-                // the next frame rather than at the next key.
-                self.refresh_blocks();
-                self.active = self.active_set(self.anchor);
-                self.clipboard.set_background(self.config.editor.clipboard_background);
-                // A reload re-reads the file, which knows nothing about `--zen`
-                // or a `:zen` toggle — put those back on top of it.
-                self.reapply_zen();
-                if self.config.input.mouse != was_mouse {
-                    self.set_mouse_capture(self.config.input.mouse);
-                }
-                // Re-emit the caret for a possibly-changed [cursor].
-                self.cursor_shape = None;
-                // [editor] autosave may have just been turned on, off, or
-                // re-timed; the deadline in hand was computed from the old one.
-                self.arm_autosave();
-                // A reload is also how someone iterates on their own art, so
-                // re-resolve it here rather than only at startup.
-                let dir = self.watcher.as_ref().and_then(|w| w.config_dir());
-                let (art, art_warning) =
-                    crate::render::splash::choose(&self.config, dir.as_deref());
-                self.splash_art = art;
-                if let Some(w) = art_warning {
-                    return self.notify(w, FlashKind::Error);
-                }
-                let settings = crate::config::validate(&self.config);
-                match settings.first().or_else(|| warnings.first()) {
-                    Some(w) => self.notify(format!("config reloaded — {w}"), FlashKind::Error),
-                    None => self.notify("config reloaded", FlashKind::Info),
-                }
-            }
+            Ok(new) => self.adopt_config(new),
             Err(e) => self.notify(format!("config error: {e}"), FlashKind::Error),
+        }
+    }
+
+    /// Take `new` as the running config, as a reload does.
+    pub(super) fn adopt_config(&mut self, new: Config) {
+        let (keymap, warnings) = Keymap::from_config(&new.keys, &new.input.leader);
+        self.theme = Theme::from_config(&new.theme).unwrap_or_default();
+        self.keymap = keymap;
+        let was_mouse = self.config.input.mouse;
+        self.config = new;
+        self.mermaid.get_mut().reset();
+        self.mermaid_revision = self.mermaid_revision.wrapping_add(1);
+        // `[markdown] math` or `tab_width` may have changed: every
+        // document's kinds are rebuilt under the new values, and the
+        // active set widened over the blocks they now hold, before
+        // the next frame rather than at the next key.
+        self.refresh_blocks();
+        self.active = self.active_set(self.anchor);
+        // `reveal` or `conceal` may have just turned on under the cursor.
+        self.before_frame();
+        self.clipboard.set_background(self.config.editor.clipboard_background);
+        // A reload re-reads the file, which knows nothing about `--zen`
+        // or a `:zen` toggle — put those back on top of it.
+        self.reapply_zen();
+        if self.config.input.mouse != was_mouse {
+            self.set_mouse_capture(self.config.input.mouse);
+        }
+        // Re-emit the caret for a possibly-changed [cursor].
+        self.cursor_shape = None;
+        // [editor] autosave may have just been turned on, off, or
+        // re-timed; the deadline in hand was computed from the old one.
+        self.arm_autosave();
+        // A reload is also how someone iterates on their own art, so
+        // re-resolve it here rather than only at startup.
+        let dir = self.watcher.as_ref().and_then(|w| w.config_dir());
+        let (art, art_warning) =
+            crate::render::splash::choose(&self.config, dir.as_deref());
+        self.splash_art = art;
+        if let Some(w) = art_warning {
+            return self.notify(w, FlashKind::Error);
+        }
+        let settings = crate::config::validate(&self.config);
+        match settings.first().or_else(|| warnings.first()) {
+            Some(w) => self.notify(format!("config reloaded — {w}"), FlashKind::Error),
+            None => self.notify("config reloaded", FlashKind::Info),
         }
     }
 
@@ -1460,6 +1489,8 @@ impl App {
         // behind the text. Brought up to date here (a no-op at an unchanged
         // revision) rather than only before the next frame.
         self.refresh_blocks();
+        // After the kinds: a line's conceal map is read from them.
+        self.settle_reveal();
         // The selection exists in Visual only, and only where it was made.
         // Every way out — Esc, an operator, `:`, `/`, Insert, another pane or
         // document, the file tree — lands here, so this is where its state is
@@ -1488,6 +1519,9 @@ impl App {
             self.drag_extent = false;
         }
         self.active = self.active_set(self.anchor);
+        if self.scroll_cursor_offset().is_none() {
+            self.scroll_cursor = None;
+        }
         // The focused pane remembers where it is, so leaving and coming back
         // lands in the same place even if another pane moved the document's
         // live cursor meanwhile.
@@ -1519,6 +1553,7 @@ impl App {
     }
 
     fn move_by(&mut self, m: Motion, count: usize) {
+        self.scroll_cursor = None;
         if self.view {
             if self.reading_move(m, count) {
                 return;
@@ -1536,8 +1571,12 @@ impl App {
         // as Neovim's, where an operator's range ends (`v4ld` takes it).
         let visual = matches!(self.mode, Mode::Visual | Mode::VisualLine);
         let to_break = visual && matches!(m, Motion::Right);
+        if self.rendered_move(m, count) {
+            return;
+        }
         if let Some(res) = motion::resolve(&self.buffer, m, count, page, to_break, self.config.editor.tab_width) {
             self.buffer.cursor = res.target;
+            self.rest_after_move(m);
             self.visual_goal_on_break();
             self.visual_onto_line_break();
             // Read-only shows a line jump's line from its first row: the
@@ -1549,6 +1588,26 @@ impl App {
                 self.buffer.cursor = Cursor::new(res.target.line, 0);
             }
         }
+    }
+
+    pub(crate) fn scroll_cursor_offset(&self) -> Option<usize> {
+        let (pane, doc, revision, carry) = self.scroll_cursor?;
+        (self.renders_cursor_line()
+            && (pane, doc, revision, carry.cursor)
+                == (self.focus_pane, self.current(), self.buffer.revision, self.buffer.cursor))
+            .then_some(carry.preview_row)
+            .flatten()
+    }
+
+    fn set_scroll_cursor(&mut self, mut carry: frame::ScrollCursor) {
+        if self.buffer.cursor != carry.cursor {
+            self.buffer.cursor = carry.cursor;
+            self.settle_reveal();
+            carry.cursor = self.buffer.cursor;
+        }
+        self.scroll_cursor = carry.preview_row.map(|_| {
+            (self.focus_pane, self.current(), self.buffer.revision, carry)
+        });
     }
 
     /// Scroll the focused pane `delta` rows, down when positive. Typewriter
@@ -1563,7 +1622,7 @@ impl App {
         }
         let area = Rect { x: 0, y: 0, width: self.term_size.0, height: self.term_size.1 };
         let Some((mut top, cursor, at)) = frame::scrolled_view(self, area, delta) else { return };
-        self.buffer.cursor = cursor;
+        self.set_scroll_cursor(cursor);
         // The cursor's move can draw the lines it left and reached another
         // way: a line's markers shown, a display block's source in place of
         // its layout. The rows the view and the cursor were chosen in are
@@ -1582,7 +1641,10 @@ impl App {
         // block going down, on its line going up), and the view gives way
         // to show it, as the frame would: past the window the scroll asked
         // for, so the view still moves at least that far.
-        let mut seen = vec![cursor];
+        let current = |app: &Self| frame::ScrollCursor {
+            cursor: app.buffer.cursor, preview_row: app.scroll_cursor_offset(),
+        };
+        let mut seen = vec![current(self)];
         let mut settled = false;
         for _ in 0..4 {
             self.active = self.active_set(self.anchor);
@@ -1591,22 +1653,24 @@ impl App {
                 break;
             };
             top = t;
-            if c == self.buffer.cursor {
+            let previous = current(self);
+            self.set_scroll_cursor(c);
+            let c = current(self);
+            if c == previous {
                 settled = true;
                 break;
             }
             if let Some(i) = seen.iter().position(|&s| s == c) {
-                let place = |s: &&Cursor| (s.line, s.col);
+                let place = |s: &&frame::ScrollCursor| (s.cursor.line, s.cursor.col, s.preview_row);
                 let rest = match delta > 0 {
                     true => seen[i..].iter().max_by_key(place),
                     false => seen[i..].iter().min_by_key(place),
                 };
                 let rest = rest.copied();
-                self.buffer.cursor = rest.unwrap_or(c);
+                self.set_scroll_cursor(rest.unwrap_or(c));
                 break;
             }
             seen.push(c);
-            self.buffer.cursor = c;
         }
         if !settled {
             self.active = self.active_set(self.anchor);
@@ -2011,6 +2075,10 @@ impl App {
         // Esc in read-only mode lets a search's reveal go: in a note that
         // fits the pane, no motion can move the cursor off the landing.
         let esc = self.view && key.code == KeyCode::Esc && matches!(self.mode, Mode::Normal) && self.help.is_none();
+        // A key acts on drawn text, whatever came before it unsettled.
+        if !outer {
+            self.settle_reveal();
+        }
         self.handle_key(key);
         if esc {
             self.search_landing = None;

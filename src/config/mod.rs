@@ -194,7 +194,7 @@ fn from_table(table: toml::Table) -> Result<Config> {
 /// by nothing at all — the kind of rot that is only ever found by asking every
 /// setting, in one place, whether anyone understood it.
 pub fn validate(cfg: &Config) -> Vec<String> {
-    use crate::values::{dot_list, ALIGN_VALUES, EMBED_VALUES, FOCUS_VALUES, NUMBER_VALUES};
+    use crate::values::{dot_list, ALIGN_VALUES, EMBED_VALUES, FOCUS_VALUES, NUMBER_VALUES, REVEAL_VALUES};
     let mut out: Vec<_> = cfg.mermaid_warning.into_iter().map(str::to_owned).collect();
     let mut check = |name: &str, value: &str, ok: bool, legal: &str| {
         if !ok {
@@ -242,6 +242,12 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         &cfg.layout.numbers,
         crate::render::numbers::NumberMode::parse(&cfg.layout.numbers).is_some(),
         &dot_list(NUMBER_VALUES),
+    );
+    check(
+        "layout.reveal",
+        &cfg.layout.reveal,
+        crate::app::Reveal::parse(&cfg.layout.reveal).is_some(),
+        &dot_list(REVEAL_VALUES),
     );
     check(
         "layout.align",
@@ -703,15 +709,16 @@ mod tests {
     /// and Tab completion do.
     #[test]
     fn a_bad_value_names_the_value_list() {
-        use crate::values::{dot_list, ALIGN_VALUES, EMBED_VALUES, FOCUS_VALUES, NUMBER_VALUES};
+        use crate::values::{dot_list, ALIGN_VALUES, EMBED_VALUES, FOCUS_VALUES, NUMBER_VALUES, REVEAL_VALUES};
         let cfg = parse(
-            "[layout]\nfocus = \"x\"\nnumbers = \"x\"\ntext_align = \"x\"\n\n[transclude]\nembed = \"x\"\n",
+            "[layout]\nfocus = \"x\"\nnumbers = \"x\"\ntext_align = \"x\"\nreveal = \"x\"\n\n[transclude]\nembed = \"x\"\n",
         )
         .unwrap();
         let w = validate(&cfg);
         for (name, values) in [
             ("layout.focus", FOCUS_VALUES),
             ("layout.numbers", NUMBER_VALUES),
+            ("layout.reveal", REVEAL_VALUES),
             ("layout.text_align", ALIGN_VALUES),
             ("transclude.embed", EMBED_VALUES),
         ] {

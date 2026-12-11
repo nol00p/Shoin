@@ -23,7 +23,7 @@ const DEPTHS: [ColorDepth; 2] = [ColorDepth::Basic16, ColorDepth::Indexed256];
 /// `text` open with `[theme]` set from `theme` (TOML lines), adapted to
 /// `depth` rather than to the terminal the tests run in.
 fn app_at(text: &str, theme: &str, depth: ColorDepth) -> App {
-    let cfg = crate::config::parse(&format!("[theme]\n{theme}\n")).unwrap();
+    let cfg = crate::config::parse(&format!("[theme]\n{theme}\n[layout]\nreveal = \"cursor\"\n")).unwrap();
     let mut app = test_support::app_with_config(text, cfg);
     let mut t = Theme::authored(&app.config.theme).unwrap();
     t.adapt(depth);

@@ -67,7 +67,7 @@ fn fixture(body: &str, files: &[(&str, &str)], tweak: impl FnOnce(&mut Config)) 
     }
     let note = dir.join("note.md");
     std::fs::write(&note, body).unwrap();
-    let mut config = Config::default();
+    let mut config = crate::test_support::legacy_config();
     config.layout.conceal = true;
     config.layout.typewriter = false;
     config.markdown.mermaid_renderer = Some(stub.to_string_lossy().into_owned());

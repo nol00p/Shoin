@@ -2,17 +2,21 @@
 
 Why Shoin works the way it does. None of this is needed to use it.
 
-## The cursor's line is always raw
+## The source shows where you edit
 
-> The active line is always rendered 1:1 with its source.
-> Every other line may conceal its markup.
+> A line you type into, or select, is rendered 1:1 with its source.
+> Every other line may conceal its markup, the cursor's in Normal mode too.
 
-That restriction is what keeps the editor honest. Live-preview editors
-normally need a two-way map between source and screen coordinates that every
-motion and every click must translate through — the thing that makes them
-fragile. Because the cursor only ever sits on a line that is 1:1, Shoin
-doesn't need one. The same rule is why a Visual selection renders raw, and why
-embedded text can never be edited by accident: the cursor is never inside it.
+That restriction is what keeps the editor honest. You read the finished text
+while you move around, and type into exactly what is in the file. Insert
+mode and a Visual selection never act on a marker you can't see. In Normal
+mode the cursor moves over the drawn text and never rests on a hidden
+character, so a click and a motion land on what you see. The same rule is
+why embedded text can never be edited by accident: entering Insert shows
+the source of the embed, not the text it draws.
+
+Earlier versions showed the cursor's line as source in every mode.
+`layout.reveal = "cursor"` keeps that.
 
 ## No permanent interface
 

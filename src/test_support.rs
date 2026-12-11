@@ -5,7 +5,24 @@ use crate::config::Config;
 use crate::render::markdown::block::BlockCache;
 use crate::text::cursor::Cursor;
 
+/// A document as the editor shows it with `layout.reveal = "cursor"`: the
+/// cursor's line raw in every mode, as it was before Normal mode drew it
+/// rendered (#217). The tests written for that keep it; the new default is
+/// tested in `app::reveal_tests`, with [`app_rendered`].
 pub(crate) fn app_with(text: &str) -> App {
+    app_with_config(text, legacy_config())
+}
+
+/// The config `app_with` uses: the defaults, the cursor's line raw.
+pub(crate) fn legacy_config() -> Config {
+    let mut config = Config::default();
+    config.layout.reveal = "cursor".into();
+    config
+}
+
+/// A document with the default config: Normal mode draws the cursor's line
+/// rendered (`layout.reveal = "insert"`).
+pub(crate) fn app_rendered(text: &str) -> App {
     app_with_config(text, Config::default())
 }
 

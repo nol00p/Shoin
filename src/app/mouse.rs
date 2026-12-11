@@ -70,6 +70,7 @@ impl App {
                     (false, false) => crate::render::conceal::ActiveSet::none(),
                 };
                 let located = frame::locate_click(self, area, m.column, m.row);
+                self.scroll_cursor = None;
                 self.active = focused;
                 if let Some(cursor) = located {
                     self.buffer.cursor = cursor;

@@ -47,6 +47,7 @@ fn wheel_set(app: &mut App, up: bool) -> (usize, Vec<String>) {
 /// trimmed.
 fn draw(app: &mut App) -> Vec<String> {
     app.refresh_blocks();
+    app.before_frame();
     let (w, h) = app.term_size;
     let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
     t.draw(|f| crate::render::frame::render(f, app)).unwrap();
@@ -58,7 +59,7 @@ fn draw(app: &mut App) -> Vec<String> {
 /// them.
 fn rows(app: &App) -> (usize, usize) {
     let c = app.buffer.cursor;
-    (app.scroll_hint(), app.cache.borrow().locate(c.line, c.col).0)
+    (app.scroll_hint(), frame::scroll_cursor_position(app, &app.cache.borrow(), c).0)
 }
 
 /// The focused pane's text height and `scroll_off` as it applies there.
@@ -119,8 +120,12 @@ fn concealed() -> String {
 }
 
 /// The documents and settings the wheel is tried on.
-fn cases() -> Vec<(&'static str, App)> {
-    let sized = |text: &str| app_sized(text, W, H);
+fn cases(reveal: &str) -> Vec<(&'static str, App)> {
+    let sized = |text: &str| {
+        let mut app = app_sized(text, W, H);
+        app.config.layout.reveal = reveal.into();
+        app
+    };
     let mut out = vec![
         ("mixed", sized(&mixed())),
         ("the report's", sized(&reported())),
@@ -160,7 +165,9 @@ fn cases() -> Vec<(&'static str, App)> {
     for (name, host) in [("a tall embed", format!("{}\n![[frag]]\n\n{}", lines("one", 10), lines("two", 30))), ("a tall embed first", format!("![[frag]]\n{}", lines("two", 30)))] {
         let file = dir.join(format!("{}.md", name.replace(' ', "-")));
         std::fs::write(&file, host).unwrap();
-        let mut app = App::new(Config::default(), Some(file), None).unwrap();
+        let mut config = Config::default();
+        config.layout.reveal = reveal.into();
+        let mut app = App::new(config, Some(file), None).unwrap();
         app.term_size = (W, H);
         app.embed_mode = crate::transclude::Mode::Short;
         out.push((name, app));
@@ -190,6 +197,7 @@ fn wheel_through(name: &str, mut app: App, mode: &str, start: &str, up: bool) ->
         _ => {}
     }
     let mut screen = draw(&mut app);
+    let reveal = app.config.layout.reveal.clone();
     let (height, pad) = window(&app);
     let mut wrong = vec![];
     // The end of the text, as far as scrolling down goes: on the top row
@@ -212,7 +220,7 @@ fn wheel_through(name: &str, mut app: App, mode: &str, start: &str, up: bool) ->
         let (set, next) = wheel_set(&mut app, up);
         let (now, cursor) = rows(&app);
         let what = format!(
-            "{name}, {mode}, {start}, wheel {} notch {notch}: top {top} -> {now}, cursor {:?} on row {cursor}",
+            "{name}, {mode}, reveal={reveal}, {start}, wheel {} notch {notch}: top {top} -> {now}, cursor {:?} on row {cursor}",
             if up { "up" } else { "down" },
             app.buffer.cursor
         );
@@ -235,7 +243,7 @@ fn wheel_through(name: &str, mut app: App, mode: &str, start: &str, up: bool) ->
         }
         screen = next;
     }
-    wrong.push(format!("{name}, {mode}, {start}: never got to the end"));
+    wrong.push(format!("{name}, {mode}, reveal={reveal}, {start}: never got to the end"));
     wrong
 }
 
@@ -249,8 +257,10 @@ fn the_wheel_reaches_both_ends_with_the_cursor_in_view() {
     let mut wrong = vec![];
     for mode in modes {
         for (start, up) in [("G", true), ("G$", true), ("50%$", true), ("50%", false), ("gg", false), ("gg$", false)] {
-            for (name, app) in cases() {
-                wrong.extend(wheel_through(name, app, mode, start, up));
+            for reveal in ["cursor", "insert"] {
+                for (name, app) in cases(reveal) {
+                    wrong.extend(wheel_through(name, app, mode, start, up));
+                }
             }
         }
     }
@@ -351,59 +361,69 @@ fn top_matrix_row(screen: &[String]) -> Option<usize> {
     digits.parse().ok()
 }
 
-/// Wheeled up into a display block laid out over more rows than the pane
-/// has, the cursor carried onto it shows its source, over another number
-/// of rows. The view stays on the same part of the block, three rows up,
-/// rather than jumping to wherever the row it was on falls in the source.
+/// Wheeling up into a tall display block keeps the same part in view,
+/// whether carrying the cursor reveals its source or keeps it laid out.
 #[test]
 fn wheel_up_into_a_tall_layout_keeps_the_view_on_it() {
-    let mut app = app_sized(&format!("intro\n\n{}\n\n{}", tall_math(30), lines("after", 3)), W, H);
-    draw(&mut app);
-    feed(&mut app, "G");
-    let mut screen = draw(&mut app);
-    let block = 2..=35;
-    while !block.contains(&app.buffer.cursor.line) {
-        let was = top_matrix_row(&screen);
-        screen = wheel(&mut app, true);
-        if block.contains(&app.buffer.cursor.line) {
-            let (was, now) = (was.expect("the layout on top"), top_matrix_row(&screen).expect("the source on top"));
-            assert_eq!(now, was - 3, "{screen:#?}");
+    for reveal in ["cursor", "insert"] {
+        let mut app = app_sized(&format!("intro\n\n{}\n\n{}", tall_math(30), lines("after", 3)), W, H);
+        app.config.layout.reveal = reveal.into();
+        draw(&mut app);
+        feed(&mut app, "G");
+        let mut screen = draw(&mut app);
+        let block = 2..=35;
+        for _ in 0..20 {
+            let was = top_matrix_row(&screen);
+            screen = wheel(&mut app, true);
+            if block.contains(&app.buffer.cursor.line) {
+                let (was, now) = (was.expect("the layout on top"), top_matrix_row(&screen).expect("the block on top"));
+                assert_eq!(now, was - 3, "reveal={reveal}: {screen:#?}");
+                assert_eq!(app.cache.borrow().is_concealed(2), reveal == "insert");
+                break;
+            }
         }
+        assert!(block.contains(&app.buffer.cursor.line), "reveal={reveal}: never entered the block");
     }
 }
 
 #[test]
-fn wheel_down_stops_on_a_tall_embed_when_its_source_is_revealed() {
+fn wheel_down_carries_the_cursor_into_a_tall_embed() {
     let dir = std::env::temp_dir().join(format!("shoin-wheel-tall-embed-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("host.md");
     std::fs::write(&file, format!("{}![[frag]]\n{}", lines("before", 10), lines("after", 10))).unwrap();
     std::fs::write(dir.join("frag.md"), lines("fragment", 30)).unwrap();
-    let mut app = App::new(Config::default(), Some(file), None).unwrap();
-    app.term_size = (W, 8);
-    app.config.layout.padding_top = 0;
-    app.config.layout.padding_bottom = 0;
-    app.config.layout.line_spacing = 0;
-    app.config.editor.scroll_off = 3;
-    app.config.transclude.border = false;
-    app.embed_mode = crate::transclude::Mode::Full;
+    for reveal in ["cursor", "insert"] {
+        let mut config = Config::default();
+        config.layout.reveal = reveal.into();
+        let mut app = App::new(config, Some(file.clone()), None).unwrap();
+        app.term_size = (W, 8);
+        app.config.layout.padding_top = 0;
+        app.config.layout.padding_bottom = 0;
+        app.config.layout.line_spacing = 0;
+        app.config.editor.scroll_off = 3;
+        app.config.transclude.border = false;
+        app.embed_mode = crate::transclude::Mode::Full;
 
-    draw(&mut app);
-    feed(&mut app, "10Gzt");
-    draw(&mut app);
-    assert_eq!(window(&app), (7, 3));
-    assert_eq!(rows(&app), (6, 9));
-    assert_eq!(app.cache.borrow().line_span(10).len(), 30);
+        draw(&mut app);
+        feed(&mut app, "10Gzt");
+        draw(&mut app);
+        assert_eq!(window(&app), (7, 3));
+        assert_eq!(rows(&app), (6, 9));
+        assert_eq!(app.cache.borrow().line_span(10).len(), 30);
 
-    let indexes = app.cache.borrow().indexes();
-    let (set, _) = wheel_set(&mut app, false);
-    // The source is on row 10, so top 7 is the closest legal top to 9
-    // while showing the embed's cursor with three rows of padding.
-    assert_eq!((set, rows(&app)), (7, (7, 10)));
-    assert_eq!(app.buffer.cursor.line, 10);
-    assert_eq!(app.cache.borrow().indexes() - indexes, 1);
-    wheel(&mut app, false);
-    assert!(app.scroll_hint() > set);
+        let indexes = app.cache.borrow().indexes();
+        let (set, _) = wheel_set(&mut app, false);
+        // Source on row 10 needs top 7 for padding. With the preview kept,
+        // the cursor can follow the requested top 9 onto preview row 12.
+        let (top, span, rebuilt) = if reveal == "cursor" { (7, 1, 1) } else { (9, 30, 0) };
+        assert_eq!((set, rows(&app)), (top, (top, top + 3)), "reveal={reveal}");
+        assert_eq!(app.cache.borrow().line_span(10).len(), span);
+        assert_eq!(app.buffer.cursor.line, 10);
+        assert_eq!(app.cache.borrow().indexes() - indexes, rebuilt);
+        wheel(&mut app, false);
+        assert!(app.scroll_hint() > set);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

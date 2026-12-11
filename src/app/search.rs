@@ -552,6 +552,7 @@ impl App {
                 self.buffer.cursor = target;
                 self.forget_reading();
                 self.search_landing = self.view.then(|| SearchLanding::new(self.focus_pane, self.current(), target));
+                self.reveal_search_hit(line_offset);
                 self.notify(message, FlashKind::Info);
             }
             None => {

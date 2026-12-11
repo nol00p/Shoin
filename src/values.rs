@@ -22,6 +22,7 @@ pub(crate) const OPTIONS: &[(&str, &[&str])] = &[
     ("measure", &["width"]),
     ("mouse", &[]),
     ("numbers", &["number", "nu"]),
+    ("reveal", &[]),
     ("tab_width", &["ts"]),
     ("typewriter", &["tw"]),
 ];
@@ -44,6 +45,9 @@ pub(crate) const EMBED_VALUES: &[&str] = &["none", "short", "rec", "full"];
 
 /// The values `:number` and `:set numbers` take (`NumberMode::parse`).
 pub(crate) const NUMBER_VALUES: &[&str] = &["off", "relative", "absolute"];
+
+/// The values `:set reveal` and `layout.reveal` take (`Reveal::parse`).
+pub(crate) const REVEAL_VALUES: &[&str] = &["insert", "cursor"];
 
 /// The formats `:export` takes (`export::Format::parse`).
 pub(crate) const EXPORT_VALUES: &[&str] = &["md", "txt", "html", "pdf"];

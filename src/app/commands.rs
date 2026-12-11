@@ -1,7 +1,7 @@
 use super::*;
 pub(crate) use crate::values::{
     export_justifies, ALIGN_VALUES, EMBED_VALUES, EXPORT_VALUES, FOCUS_VALUES, JUSTIFY_WORDS, NUMBER_VALUES, ON_WORDS,
-    OPTIONS, TOGGLE_VALUES,
+    OPTIONS, REVEAL_VALUES, TOGGLE_VALUES,
 };
 use crate::config::schema::MAX_TAB_WIDTH;
 
@@ -63,6 +63,7 @@ pub(crate) fn option_values(option: &str) -> &'static [&'static str] {
         "align" => ALIGN_VALUES,
         "embed" => EMBED_VALUES,
         "numbers" => NUMBER_VALUES,
+        "reveal" => REVEAL_VALUES,
         "autoreload" | "autosave" | "clipboard" | "code_syntax" | "conceal" | "hints" | "mouse" | "typewriter" => {
             TOGGLE_VALUES
         }
@@ -526,6 +527,24 @@ impl App {
             }
             "conceal" => {
                 self.config.layout.conceal = resolve(val, self.config.layout.conceal);
+            }
+            // When the cursor's line shows its source. With no value, the
+            // other of the two.
+            "reveal" => {
+                use super::Reveal;
+                let next = match val {
+                    "" if self.reveal() == Reveal::Insert => Some(Reveal::Cursor),
+                    "" => Some(Reveal::Insert),
+                    v => Reveal::parse(v),
+                };
+                let Some(next) = next else {
+                    return self.notify(
+                        format!("reveal: {}, not {val:?}", REVEAL_VALUES.join(" · ")),
+                        FlashKind::Error,
+                    );
+                };
+                self.config.layout.reveal = next.label().into();
+                return self.notify(format!("reveal={}", next.label()), FlashKind::Info);
             }
             "embed" => return self.set_embed_mode(val),
             "numbers" => return self.set_numbers(val),

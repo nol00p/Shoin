@@ -251,7 +251,10 @@ impl App {
     }
 
     /// The lines shown raw: the cursor's (or the selection's), or none at all
-    /// in read-only mode, where there is nothing to edit under a cursor.
+    /// in read-only mode, where there is nothing to edit under a cursor, and
+    /// in Normal mode with `layout.reveal = "insert"`, where the cursor's
+    /// line is drawn rendered (`App::cursor_line_rendered`) but for a line a
+    /// search revealed.
     ///
     /// Widen the set to the whole source of any display block it touches.
     /// The block kinds must match the current buffer revision.
@@ -269,7 +272,16 @@ impl App {
                 .and_then(|l| crate::render::hidden::mermaid_block_at(&self.blocks, l.line))
                 .map_or_else(ActiveSet::none, |b| ActiveSet { start: b.start, end: b.end - 1 });
         }
-        let mut set = ActiveSet::compute(&self.mode, &self.buffer.cursor, anchor);
+        // Normal mode drawing the cursor's line rendered shows no source,
+        // but a line a search revealed (`App::rendered_active_set`).
+        let mut set = if self.renders_cursor_line() {
+            self.rendered_active_set()
+        } else {
+            ActiveSet::compute(&self.mode, &self.buffer.cursor, anchor)
+        };
+        if set == ActiveSet::none() {
+            return set;
+        }
         let fresh = self.blocks.revision == self.buffer.revision;
         let laid_out = self.config.layout.conceal && self.buffer.syntax.draws_math();
         if fresh && laid_out {
@@ -596,7 +608,7 @@ mod tests {
 
     #[test]
     fn multiline_confirmation_reveals_the_whole_mermaid_fence() {
-        let mut config = crate::config::Config::default();
+        let mut config = crate::test_support::legacy_config();
         config.layout.conceal = true;
         config.markdown.mermaid_renderer = Some("merman".into());
         let mut app = crate::test_support::app_with_config(
@@ -610,7 +622,7 @@ mod tests {
 
     #[test]
     fn mermaid_source_reveals_on_motions_visual_and_search() {
-        let mut config = crate::config::Config::default();
+        let mut config = crate::test_support::legacy_config();
         config.layout.conceal = true;
         config.markdown.mermaid_renderer = Some("merman".into());
         let mut app = crate::test_support::app_with_config(

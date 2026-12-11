@@ -1,14 +1,15 @@
 //! Concealment — the Obsidian live-preview model.
 //!
-//! THE INVARIANT: the active line is rendered 1:1 with its source; every other
-//! line may conceal markup.
+//! THE INVARIANT: the active lines (the cursor's in Insert mode, a Visual
+//! selection's) are rendered 1:1 with their source; every other line may
+//! conceal markup, the cursor's in Normal mode included (`layout.reveal`).
 //!
-//! Because the cursor only ever sits on a 1:1 line, this mapping is needed for
-//! non-active lines only, and only for read-only concerns. The one direction
-//! anything asks for today is SCREEN -> SOURCE (`source_col`), for mouse
-//! click-to-position. Frame overlays (search
-//! matches, the selection, focus dim) are applied in SOURCE coordinates before
-//! `render` remaps them, so they need no mapping of their own.
+//! Both directions of the mapping are asked for: SCREEN -> SOURCE
+//! (`source_col`) for mouse click-to-position, and SOURCE -> SCREEN
+//! (`display_index`) for the caret on a concealed line, which only ever rests
+//! where `drawn_at` says. Frame overlays (search matches, the selection,
+//! focus dim) are applied in SOURCE coordinates before `render` remaps them,
+//! so they need no mapping of their own.
 
 use std::cell::OnceCell;
 use std::ops::Range;
@@ -90,9 +91,9 @@ pub struct ConcealCtx<'a> {
     pub tab_width: usize,
 }
 
-/// Built per visible, NON-ACTIVE line. Active lines have no map at all —
-/// `screen_col` is the identity for them.
-#[derive(Default)]
+/// Built per line; drawn for every line not in the active set. On an active
+/// line the source is drawn as it is and the map is not used.
+#[derive(Clone, Default)]
 pub struct ConcealMap {
     /// Sorted by start, non-overlapping. Enforced by `build`, asserted in tests.
     pub ops: Vec<Conceal>,
@@ -104,6 +105,7 @@ pub struct ConcealMap {
 
 const REPLACEMENT_STEP: usize = 256;
 
+#[derive(Clone)]
 struct DisplayIndex {
     ends: Vec<usize>,
     /// Byte offsets every REPLACEMENT_STEP chars in long non-ASCII replacements.
@@ -118,10 +120,11 @@ struct DisplayRun {
 
 /// The set of lines rendered raw this frame.
 ///
-/// Normal/Insert/Command/Search -> the cursor's line.
-/// Visual/VisualLine            -> every line the selection touches, so you
-///                                 always see the exact source you are about to
-///                                 operate on.
+/// Insert (and every mode with `layout.reveal = "cursor"`) -> the cursor's line.
+/// Visual/VisualLine -> every line the selection touches, so you always see
+///                      the exact source you are about to operate on.
+/// Normal with `layout.reveal = "insert"` -> none, but a line a search hit in
+///                      hidden text revealed (`App::active_set` decides).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ActiveSet {
     pub start: usize,
@@ -282,6 +285,84 @@ impl ConcealMap {
         src
     }
 
+    /// The column the cursor rests on for source column `col` of this line
+    /// drawn concealed: `col` itself when it is drawn as itself, the start of
+    /// inline text drawn in its place (math, an escape) when it is inside
+    /// one, as that stands for all of it. `None` for a hidden marker or a
+    /// block marker drawn as a glyph (a bullet, a quote bar, an indent
+    /// guide): the cursor moves over the text, as it is seen. A word motion
+    /// that lands inside `$\alpha$` has landed on the α.
+    pub fn drawn_at(&self, col: usize) -> Option<usize> {
+        let i = self.ops.partition_point(|op| op.range().end <= col);
+        match self.ops.get(i) {
+            Some(op) if op.range().start <= col => match op {
+                Conceal::Replace { range, .. } if self.origins[i] == Origin::Inline => Some(range.start),
+                _ => None,
+            },
+            _ => Some(col),
+        }
+    }
+
+    /// Where the line's body starts, past its block markers and the blanks
+    /// after them (`- `, `> `, `## `, indent guides): the first place the
+    /// cursor rests on a line that has them. `None` for a line that opens
+    /// with no block marker.
+    ///
+    /// Reads the line only as far as its body: no copy of a long paragraph.
+    pub fn body_start(&self, source: &str) -> Option<usize> {
+        // `leading_run` without its `&[char]`: the same block ops, each
+        // after nothing but blanks.
+        let mut chars = source.chars();
+        let (mut src, mut opened) = (0usize, false);
+        for (op, origin) in self.ops.iter().zip(&self.origins) {
+            let r = op.range();
+            if *origin != Origin::Block {
+                break;
+            }
+            while src < r.start {
+                match chars.next() {
+                    Some(c) if c.is_whitespace() => src += 1,
+                    // Text before this op: the body starts there.
+                    _ => return opened.then_some(src),
+                }
+            }
+            chars.by_ref().take(r.end.saturating_sub(src)).for_each(drop);
+            src = r.end;
+            opened = true;
+        }
+        opened.then(|| src + chars.take_while(|c| c.is_whitespace()).count())
+    }
+
+    /// Whether source column `col` is drawn as itself: no op hides it or
+    /// draws something else in its place.
+    pub fn shows(&self, col: usize) -> bool {
+        let i = self.ops.partition_point(|op| op.range().end <= col);
+        self.ops.get(i).is_none_or(|op| op.range().start > col)
+    }
+
+    /// The index in the drawn (concealed) text of the character source column
+    /// `col` is drawn as: the start of what a replaced range draws, or, for a
+    /// hidden one, the character drawn after it. Past the end, as far past
+    /// the drawn text, so a line's end maps to the drawn line's end.
+    pub fn display_index(&self, col: usize) -> usize {
+        let (mut disp, mut src) = (0usize, 0usize);
+        for op in &self.ops {
+            let r = op.range();
+            if col < r.start {
+                break;
+            }
+            disp += r.start - src;
+            if col < r.end {
+                return disp;
+            }
+            if let Conceal::Replace { text, .. } = op {
+                disp += text.chars().count();
+            }
+            src = r.end;
+        }
+        disp + col.saturating_sub(src)
+    }
+
     /// Apply the map to a source line and its SOURCE-indexed styled spans,
     /// producing the concealed display string and spans re-indexed onto it.
     /// Replacement glyphs inherit the style of the source span they sit under.
@@ -355,7 +436,7 @@ impl ConcealMap {
         (text, out)
     }
 
-    fn display_index(&self) -> &DisplayIndex {
+    fn display_lookup(&self) -> &DisplayIndex {
         self.display_index.get_or_init(|| {
             let (mut src, mut disp) = (0, 0);
             let mut replacement_bytes = Vec::new();
@@ -389,14 +470,14 @@ impl ConcealMap {
 
     pub(super) fn display_len(&self, source_len: usize) -> usize {
         self.ops.last().map_or(source_len, |op| {
-            self.display_index().ends.last().unwrap() + (source_len - op.range().end)
+            self.display_lookup().ends.last().unwrap() + (source_len - op.range().end)
         })
     }
 
     /// Find the first op with output at or after this display column, and
     /// the beginning of the unchanged text immediately before that op.
     fn seek_display(&self, col: usize) -> (usize, usize, usize) {
-        let ends = &self.display_index().ends;
+        let ends = &self.display_lookup().ends;
         let next = ends.partition_point(|&end| end <= col);
         if next == 0 {
             (0, 0, 0)
@@ -426,7 +507,7 @@ impl ConcealMap {
                 // Seeking skips hides. A replacement can inherit only the
                 // style of its first source column.
                 let col = op.unwrap().range().start;
-                let end = self.display_index().ends[next].min(window.end);
+                let end = self.display_lookup().ends[next].min(window.end);
                 (col..col + 1, end, Some((next, plain_end)))
             };
             let display = start..end;
@@ -448,7 +529,7 @@ impl ConcealMap {
         let (byte, skip) = if block == 0 {
             (0, start)
         } else {
-            let indices = &self.display_index().replacement_bytes;
+            let indices = &self.display_lookup().replacement_bytes;
             let index = indices.binary_search_by_key(&op, |(op, _)| *op).unwrap();
             (indices[index].1[block], start % REPLACEMENT_STEP)
         };
@@ -489,7 +570,7 @@ impl ConcealMap {
         for run in self.display_runs(window.clone()) {
             if let Some((op, plain_end)) = run.replacement {
                 let Conceal::Replace { text, style, .. } = &self.ops[op] else { unreachable!() };
-                let len = self.display_index().ends[op] - plain_end;
+                let len = self.display_lookup().ends[op] - plain_end;
                 let chars = self.replacement_suffix(op, text, len, run.display.start - plain_end);
                 for (at, ch) in run.display.zip(chars) {
                     push(ch, run.source.start, *style, at);
@@ -1409,6 +1490,30 @@ mod tests {
             },
         }];
         map_in(line, carry).render(line, &styled).0
+    }
+
+    /// `body_start` reads no further than the body, and agrees with
+    /// `leading_run` over the whole line.
+    #[test]
+    fn body_start_is_past_the_block_markers() {
+        let slow = |line: &str| {
+            let m = map(line);
+            let chars: Vec<char> = line.chars().collect();
+            let end = m.leading_run(&chars).last()?.range().end;
+            Some(chars[end..].iter().position(|c| !c.is_whitespace()).map_or(chars.len(), |n| end + n))
+        };
+        for line in ["## Title", "- item", "  - deep", "> quote", "> - [ ] task", "- ", "#", "plain", "", "  text", "1. one", "-   wide"] {
+            assert_eq!(map(line).body_start(line), slow(line), "{line:?}");
+        }
+        assert_eq!(map("## Title").body_start("## Title"), Some(3));
+        assert_eq!(map("plain").body_start("plain"), None);
+    }
+
+    #[test]
+    fn shows_is_the_source_drawn_as_itself() {
+        let m = map("a **b** $x$");
+        let shown: Vec<bool> = (0..11).map(|c| m.shows(c)).collect();
+        assert_eq!(shown, [true, true, false, false, true, false, false, true, false, true, false], "the x of `$x$` is drawn as itself");
     }
 
     #[test]

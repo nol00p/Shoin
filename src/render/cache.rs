@@ -49,7 +49,7 @@ use crate::render::hidden::{self, Hidden};
 use crate::render::layout::{
     content_column, no_wrap, tab_stop, text_width, wrap_hanging, wrap_with_inset, RowSource, VisualRow, MIN_WRAP_WIDTH,
 };
-use crate::render::markdown::{self, block::{BlockKind, Open}};
+use crate::render::markdown::{self, block::{BlockKind, Open}, inline::InlineSpan};
 use crate::render::mermaid::{PicturePreview, Preview, MAX_SOURCE_BYTES};
 use crate::render::tex::TexCont;
 use crate::render::theme::Theme;
@@ -1148,8 +1148,9 @@ impl RenderCache {
     }
 
     /// Which visual row holds a source position, and the column offset within
-    /// it. Columns index the DISPLAY text, which for the cursor's own line —
-    /// always in the active set — equals the source.
+    /// it. The offset indexes the DISPLAY text: the source on a line shown
+    /// raw, the drawn text on a concealed one, where `col` is mapped into it
+    /// first (`ConcealMap::display_index`).
     pub fn locate(&self, line: usize, col: usize) -> (usize, usize) {
         // A hidden line has no row: it is where the line shown for it is.
         // Only another pane's cursor can be on one.
@@ -1165,7 +1166,12 @@ impl RenderCache {
         if self.laid_out.binary_search_by_key(&line, |block| block.start).is_ok() {
             return (base, 0);
         }
-        let wrap = entry.wrap(self.is_concealed(line));
+        let concealed = self.is_concealed(line);
+        let wrap = entry.wrap(concealed);
+        // A concealed line wraps its drawn text, so the column is found in
+        // it: the cursor on a line drawn rendered (`App::line_rendered`), or
+        // another pane's cursor.
+        let col = if concealed { entry.cmap.display_index(col) } else { col };
         // A row's end is the next row's first char: that row holds it. Only
         // the last row holds its end, the end of the line, where Insert and
         // append put the cursor.
@@ -1432,6 +1438,87 @@ fn tex_cont(doc: &BufferState, line: usize) -> TexCont {
     }
 }
 
+/// The block kind `line` is drawn as: `[markdown] tables = false` opts out
+/// of table rendering; the classifier stays as it is and the line simply
+/// renders as the prose it also is. (`math = false` needs nothing here: the
+/// classifier never opens a math block then, and `App::refresh_blocks`
+/// rebuilds when the setting moves.)
+fn drawn_kind(markdown: &MarkdownConfig, block: BlockKind) -> BlockKind {
+    match block {
+        BlockKind::Table if !markdown.tables => BlockKind::Paragraph,
+        other => other,
+    }
+}
+
+/// A line's inline spans. A TeX line has no Markdown inline spans: its
+/// inline math is all that conceals in TeX, and none on a display block's
+/// line, which is laid out whole or shown raw. Its highlighter needs the
+/// state entering it.
+fn inline_spans(app: &App, doc: &BufferState, block: &BlockKind, tex: TexCont, source: &str) -> Vec<InlineSpan> {
+    if doc.buffer.syntax == Syntax::Tex {
+        if *block == BlockKind::MathBlock {
+            Vec::new()
+        } else {
+            crate::render::tex::math_spans(source, tex)
+        }
+    } else if block.allows_inline() {
+        markdown::inline::scan_styled(source, &app.config.markdown)
+    } else {
+        Vec::new()
+    }
+}
+
+/// A line's conceal map, from its drawn kind and inline spans.
+///
+/// A TeX display block's lines are drawn as one laid-out block or shown
+/// as their source (`tex_display_of`): no line of one conceals by itself,
+/// as a Markdown `$$` line does, since a line of `align` or an unclosed
+/// region read alone is not maths. A paragraph has no ops of its own.
+fn conceal_map(app: &App, doc: &BufferState, block: &BlockKind, source: &str, inline: &[InlineSpan], measure: u16) -> ConcealMap {
+    let cfg = &app.config;
+    let conceal_as = if doc.buffer.syntax == Syntax::Tex { &BlockKind::Paragraph } else { block };
+    ConcealMap::build(
+        source,
+        conceal_as,
+        inline,
+        &ConcealCtx {
+            glyphs: &cfg.glyphs,
+            theme: &app.theme,
+            measure,
+            tab_width: cfg.editor.tab_width,
+        },
+    )
+}
+
+/// The conceal map `line` of the current document is drawn with, and its
+/// source: the cache's entry when it still describes the line, else one built
+/// for it alone. For the cursor on a concealed line, between frames: an edit
+/// may have left the entry behind, and syncing the whole cache for one line
+/// would rebuild the row index on every key.
+pub(crate) fn line_conceal(app: &App, line: usize) -> Option<(String, ConcealMap)> {
+    let doc = &app.docs[app.current()];
+    if line >= doc.buffer.line_count() {
+        return None;
+    }
+    static PARAGRAPH: BlockKind = BlockKind::Paragraph;
+    let kind = doc.blocks.kinds.get(line).unwrap_or(&PARAGRAPH);
+    let tex = if doc.buffer.syntax == Syntax::Tex { tex_cont(doc, line) } else { TexCont::None };
+    let cache = doc.cache.borrow();
+    if let Some(entry) = cache.entry(line).filter(|e| e.matches(&doc.buffer, line, kind, tex)) {
+        return Some((entry.source.clone(), entry.cmap.clone()));
+    }
+    drop(cache);
+    let source = doc.buffer.line_text(line);
+    let block = drawn_kind(&app.config.markdown, kind.clone());
+    let inline = inline_spans(app, doc, &block, tex, &source);
+    let measure = match doc.cache.borrow().measure {
+        0 => app.config.layout.measure,
+        m => m,
+    };
+    let cmap = conceal_map(app, doc, &block, &source, &inline, measure);
+    Some((source.to_string(), cmap))
+}
+
 /// Parse and wrap one line. The single scan is handed to both the styler and
 /// the conceal map — the two used to scan the line independently.
 ///
@@ -1441,30 +1528,9 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, tex: TexCo
     let cfg = &app.config;
     let source = doc.buffer.line_text(line);
 
-    // `[markdown] tables = false` opts out of table rendering; the classifier
-    // stays as it is and the line simply renders as the prose it also is.
-    // (`math = false` needs nothing here: the classifier never opens a math
-    // block then, and `App::refresh_blocks` rebuilds when the setting moves.)
-    let block = match block {
-        BlockKind::Table if !cfg.markdown.tables => BlockKind::Paragraph,
-        other => other,
-    };
-
-    // A TeX line has no Markdown inline spans: its inline math is all that
-    // conceals in TeX, and none on a display block's line, which is laid
-    // out whole or shown raw. Its highlighter needs the state entering it.
+    let block = drawn_kind(&cfg.markdown, block);
     let is_tex = doc.buffer.syntax == Syntax::Tex;
-    let inline = if is_tex {
-        if block == BlockKind::MathBlock {
-            Vec::new()
-        } else {
-            crate::render::tex::math_spans(&source, tex)
-        }
-    } else if block.allows_inline() {
-        markdown::inline::scan_styled(&source, &cfg.markdown)
-    } else {
-        Vec::new()
-    };
+    let inline = inline_spans(app, doc, &block, tex, &source);
     let mut styled = if is_tex {
         crate::render::tex::style_line(&source, tex, &app.theme)
     } else {
@@ -1485,18 +1551,7 @@ fn build(app: &App, doc: &BufferState, line: usize, block: BlockKind, tex: TexCo
     // as their source (`tex_display_of`): no line of one conceals by itself,
     // as a Markdown `$$` line does, since a line of `align` or an unclosed
     // region read alone is not maths. A paragraph has no ops of its own.
-    let conceal_as = if is_tex { &BlockKind::Paragraph } else { &block };
-    let cmap = ConcealMap::build(
-        &source,
-        conceal_as,
-        &inline,
-        &ConcealCtx {
-            glyphs: &cfg.glyphs,
-            theme: &app.theme,
-            measure,
-            tab_width: cfg.editor.tab_width,
-        },
-    );
+    let cmap = conceal_map(app, doc, &block, &source, &inline, measure);
     let concealed = cmap.display_text(&source);
 
     // A wrapped list item's continuation lines up under its content.
