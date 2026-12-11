@@ -165,17 +165,19 @@ pub fn resolve(
         WordForward { big } => {
             let mut line = cur.line;
             let mut col = cur.col;
+            let mut lines = LineChars::new(buffer);
             for i in 0..count {
                 let last_step = operator && i + 1 == count;
-                (line, col) = word_forward(buffer, line, col, big, last_line, last_step);
+                (line, col) = word_forward(&mut lines, line, col, big, last_line, last_step);
             }
             (Cursor::new(line, col), Exclusive)
         }
         WordBack { big } => {
             let mut line = cur.line;
             let mut col = cur.col;
+            let mut lines = LineChars::new(buffer);
             for _ in 0..count {
-                let (l, c) = word_back(buffer, line, col, big);
+                let (l, c) = word_back(&mut lines, line, col, big);
                 line = l;
                 col = c;
             }
@@ -185,8 +187,9 @@ pub fn resolve(
         WordEnd { big } => {
             let mut line = cur.line;
             let mut col = cur.col;
+            let mut lines = LineChars::new(buffer);
             for _ in 0..count {
-                let (l, c) = word_end(buffer, line, col, big, last_line);
+                let (l, c) = word_end(&mut lines, line, col, big, last_line);
                 line = l;
                 col = c;
             }
@@ -421,8 +424,9 @@ pub fn change_word_end(buffer: &Buffer, count: usize, big: bool) -> Cursor {
         _ => true,
     };
     let (mut line, mut col) = (cur.line, cur.col);
+    let mut lines = LineChars::new(buffer);
     for _ in usize::from(at_end)..count.max(1) {
-        (line, col) = word_end(buffer, line, col, big, last_line);
+        (line, col) = word_end(&mut lines, line, col, big, last_line);
     }
     Cursor::new(line, col)
 }
@@ -432,14 +436,14 @@ pub fn change_word_end(buffer: &Buffer, count: usize, big: bool) -> Cursor {
 /// instead, so `dw` on a line's last word keeps the newline. From an empty
 /// line it still steps to the start of the next, as vim's `fwd_word` does.
 fn word_forward(
-    buffer: &Buffer,
+    lines: &mut LineChars,
     line: usize,
     mut col: usize,
     big: bool,
     last_line: usize,
     stop_at_eol: bool,
 ) -> (usize, usize) {
-    let chars: Vec<char> = buffer.line_text(line).chars().collect();
+    let chars = lines.get(line);
     if col < chars.len() {
         // Step off the current run, then over the blanks after it.
         let start = class_of(chars[col], big);
@@ -468,7 +472,7 @@ fn word_forward(
     let mut line = line;
     loop {
         line += 1;
-        let next: Vec<char> = buffer.line_text(line).chars().collect();
+        let next = lines.get(line);
         if next.is_empty() {
             return (line, 0);
         }
@@ -478,6 +482,43 @@ fn word_forward(
         if line == last_line {
             return (line, next.len() - 1);
         }
+    }
+}
+
+/// One line's characters at a time, kept while the steps of a motion stay on
+/// it: `500w` over a 200 KB paragraph reads it once, not once a word.
+pub struct LineChars<'a> {
+    buffer: &'a Buffer,
+    line: Option<usize>,
+    chars: Vec<char>,
+}
+
+impl<'a> LineChars<'a> {
+    pub fn new(buffer: &'a Buffer) -> Self {
+        LineChars { buffer, line: None, chars: Vec::new() }
+    }
+
+    /// `line`'s characters, without its line break.
+    pub fn get(&mut self, line: usize) -> &[char] {
+        if self.line != Some(line) {
+            self.chars.clear();
+            self.chars.extend(self.buffer.line_text(line).chars());
+            self.line = Some(line);
+        }
+        &self.chars
+    }
+}
+
+/// One step of a cursor's word motion (`w`, `b`, `e` and their big forms)
+/// from `(line, col)`, as [`resolve`] takes it with a count of 1 outside an
+/// operator, reading the lines through `lines`. Any other motion stays put.
+pub fn word_step(lines: &mut LineChars, m: Motion, line: usize, col: usize) -> (usize, usize) {
+    let last_line = lines.buffer.last_line();
+    match m {
+        Motion::WordForward { big } => word_forward(lines, line, col, big, last_line, false),
+        Motion::WordBack { big } => word_back(lines, line, col, big),
+        Motion::WordEnd { big } => word_end(lines, line, col, big, last_line),
+        _ => (line, col),
     }
 }
 
@@ -495,13 +536,13 @@ fn class_of(c: char, big: bool) -> u8 {
 
 /// `e` / `E`: land on the last character of the current or next word.
 fn word_end(
-    buffer: &Buffer,
+    lines: &mut LineChars,
     mut line: usize,
     mut col: usize,
     big: bool,
     last_line: usize,
 ) -> (usize, usize) {
-    let mut chars: Vec<char> = buffer.line_text(line).chars().collect();
+    let mut chars = lines.get(line);
 
     // Step one char forward, crossing a line boundary if needed.
     if col + 1 < chars.len() {
@@ -509,7 +550,7 @@ fn word_end(
     } else if line < last_line {
         line += 1;
         col = 0;
-        chars = buffer.line_text(line).chars().collect();
+        chars = lines.get(line);
     } else {
         return (line, chars.len().saturating_sub(1));
     }
@@ -525,7 +566,7 @@ fn word_end(
         if line < last_line {
             line += 1;
             col = 0;
-            chars = buffer.line_text(line).chars().collect();
+            chars = lines.get(line);
         } else {
             return (line, chars.len().saturating_sub(1));
         }
@@ -539,15 +580,15 @@ fn word_end(
     (line, col)
 }
 
-fn word_back(buffer: &Buffer, mut line: usize, mut col: usize, big: bool) -> (usize, usize) {
+fn word_back(lines: &mut LineChars, mut line: usize, mut col: usize, big: bool) -> (usize, usize) {
     if col == 0 {
         if line == 0 {
             return (0, 0);
         }
         line -= 1;
-        col = buffer.line_len(line);
+        col = lines.buffer.line_len(line);
     }
-    let chars: Vec<char> = buffer.line_text(line).chars().collect();
+    let chars = lines.get(line);
     if chars.is_empty() {
         return (line, 0);
     }

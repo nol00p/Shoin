@@ -1087,6 +1087,9 @@ impl App {
         // The cursor may open on a display block: the first frame shows all
         // of it raw, as every frame after an input event does.
         app.active = app.active_set(None);
+        // A file opens with the cursor at 1:1, which on `# Title` is a
+        // hidden `#`: on the text before the first frame and the first key.
+        app.before_frame();
         Ok(app)
     }
 
@@ -1124,6 +1127,11 @@ impl App {
             self.refresh_blocks();
             // A reload from disk moves the folds of the panes on that file.
             self.sync_folds();
+            // A file reloaded from disk, or anything else between inputs,
+            // can leave the cursor on a hidden character.
+            if self.needs_redraw {
+                self.before_frame();
+            }
             self.refresh_focus();
             let Some(frame) = crate::recover::frame() else { return Ok(crate::recover::Ended::Stopped) };
             self.sync_cursor_shape();
@@ -1252,48 +1260,53 @@ impl App {
             }
         };
         match candidate {
-            Ok(new) => {
-                let (keymap, warnings) = Keymap::from_config(&new.keys, &new.input.leader);
-                self.theme = Theme::from_config(&new.theme).unwrap_or_default();
-                self.keymap = keymap;
-                let was_mouse = self.config.input.mouse;
-                self.config = new;
-                self.mermaid.get_mut().reset();
-                self.mermaid_revision = self.mermaid_revision.wrapping_add(1);
-                // `[markdown] math` or `tab_width` may have changed: every
-                // document's kinds are rebuilt under the new values, and the
-                // active set widened over the blocks they now hold, before
-                // the next frame rather than at the next key.
-                self.refresh_blocks();
-                self.active = self.active_set(self.anchor);
-                self.clipboard.set_background(self.config.editor.clipboard_background);
-                // A reload re-reads the file, which knows nothing about `--zen`
-                // or a `:zen` toggle — put those back on top of it.
-                self.reapply_zen();
-                if self.config.input.mouse != was_mouse {
-                    self.set_mouse_capture(self.config.input.mouse);
-                }
-                // Re-emit the caret for a possibly-changed [cursor].
-                self.cursor_shape = None;
-                // [editor] autosave may have just been turned on, off, or
-                // re-timed; the deadline in hand was computed from the old one.
-                self.arm_autosave();
-                // A reload is also how someone iterates on their own art, so
-                // re-resolve it here rather than only at startup.
-                let dir = self.watcher.as_ref().and_then(|w| w.config_dir());
-                let (art, art_warning) =
-                    crate::render::splash::choose(&self.config, dir.as_deref());
-                self.splash_art = art;
-                if let Some(w) = art_warning {
-                    return self.notify(w, FlashKind::Error);
-                }
-                let settings = crate::config::validate(&self.config);
-                match settings.first().or_else(|| warnings.first()) {
-                    Some(w) => self.notify(format!("config reloaded — {w}"), FlashKind::Error),
-                    None => self.notify("config reloaded", FlashKind::Info),
-                }
-            }
+            Ok(new) => self.adopt_config(new),
             Err(e) => self.notify(format!("config error: {e}"), FlashKind::Error),
+        }
+    }
+
+    /// Take `new` as the running config, as a reload does.
+    pub(super) fn adopt_config(&mut self, new: Config) {
+        let (keymap, warnings) = Keymap::from_config(&new.keys, &new.input.leader);
+        self.theme = Theme::from_config(&new.theme).unwrap_or_default();
+        self.keymap = keymap;
+        let was_mouse = self.config.input.mouse;
+        self.config = new;
+        self.mermaid.get_mut().reset();
+        self.mermaid_revision = self.mermaid_revision.wrapping_add(1);
+        // `[markdown] math` or `tab_width` may have changed: every
+        // document's kinds are rebuilt under the new values, and the
+        // active set widened over the blocks they now hold, before
+        // the next frame rather than at the next key.
+        self.refresh_blocks();
+        self.active = self.active_set(self.anchor);
+        // `reveal` or `conceal` may have just turned on under the cursor.
+        self.before_frame();
+        self.clipboard.set_background(self.config.editor.clipboard_background);
+        // A reload re-reads the file, which knows nothing about `--zen`
+        // or a `:zen` toggle — put those back on top of it.
+        self.reapply_zen();
+        if self.config.input.mouse != was_mouse {
+            self.set_mouse_capture(self.config.input.mouse);
+        }
+        // Re-emit the caret for a possibly-changed [cursor].
+        self.cursor_shape = None;
+        // [editor] autosave may have just been turned on, off, or
+        // re-timed; the deadline in hand was computed from the old one.
+        self.arm_autosave();
+        // A reload is also how someone iterates on their own art, so
+        // re-resolve it here rather than only at startup.
+        let dir = self.watcher.as_ref().and_then(|w| w.config_dir());
+        let (art, art_warning) =
+            crate::render::splash::choose(&self.config, dir.as_deref());
+        self.splash_art = art;
+        if let Some(w) = art_warning {
+            return self.notify(w, FlashKind::Error);
+        }
+        let settings = crate::config::validate(&self.config);
+        match settings.first().or_else(|| warnings.first()) {
+            Some(w) => self.notify(format!("config reloaded — {w}"), FlashKind::Error),
+            None => self.notify("config reloaded", FlashKind::Info),
         }
     }
 
@@ -1985,6 +1998,10 @@ impl App {
         // Esc in read-only mode lets a search's reveal go: in a note that
         // fits the pane, no motion can move the cursor off the landing.
         let esc = self.view && key.code == KeyCode::Esc && matches!(self.mode, Mode::Normal) && self.help.is_none();
+        // A key acts on drawn text, whatever came before it unsettled.
+        if !outer {
+            self.settle_reveal();
+        }
         self.handle_key(key);
         if esc {
             self.search_landing = None;

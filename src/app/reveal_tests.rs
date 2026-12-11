@@ -7,11 +7,10 @@ use crate::test_support::app_with;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{backend::TestBackend, Terminal};
 
-/// The default config, as the event loop leaves it after the first input.
+/// The default config, the cursor at 1:1 as a file opens, before any input:
+/// not settled here, so a test sees what the first key does from there.
 fn app_rendered(text: &str) -> App {
-    let mut app = crate::test_support::app_rendered(text);
-    app.sync_after_input();
-    app
+    crate::test_support::app_rendered(text)
 }
 
 fn feed(app: &mut App, keys: &str) {
@@ -191,6 +190,7 @@ fn word_motions_skip_hidden_markers_and_link_addresses() {
 #[test]
 fn zero_caret_and_dollar_land_on_drawn_text() {
     let mut app = app_rendered("## **Title** here\n- item **x**\n> quoted\n");
+    app.before_frame();
     assert_eq!(app.buffer.cursor.col, 5, "the start of the file rests on the first drawn character");
     assert_eq!(col_after(&mut app, "$"), "## **Title** here".len() - 1);
     assert_eq!(col_after(&mut app, "0"), 5);
@@ -271,6 +271,7 @@ fn the_caret_is_drawn_on_the_character_as_it_is_drawn() {
 
     // Inline math: its symbols stand for its source, the cursor on them.
     let mut app = app_rendered("$\\alpha$ x\n");
+    app.before_frame();
     assert_eq!(app.buffer.cursor.col, 1, "on the math, not its hidden `$`");
     assert_eq!(caret_moves(&mut app, "l"), (1, 0), "α is one cell");
     assert_eq!(app.buffer.cursor.col, 8);
@@ -480,4 +481,259 @@ fn perf_rendered_long_line() {
     if !cfg!(debug_assertions) {
         assert!(worst < Duration::from_millis(50), "worst {worst:?}");
     }
+}
+
+/// The first key of a session, the cursor never having been settled: it
+/// acts on the text drawn, never on the hidden `# ` the file opened on.
+#[test]
+fn the_first_key_on_a_heading_acts_on_its_text() {
+    let cases: [(&str, &str); 6] = [
+        ("x", "# itle\nbody\n"),
+        ("iZ\x1b", "# ZTitle\nbody\n"),
+        ("aZ\x1b", "# TZitle\nbody\n"),
+        ("rZ", "# Zitle\nbody\n"),
+        ("~", "# title\nbody\n"),
+        // Normal mode binds no `s`: nothing changes, `Z` is unbound too.
+        ("sZ", "# Title\nbody\n"),
+    ];
+    for (keys, want) in cases {
+        let mut app = app_rendered("# Title\nbody\n");
+        assert_eq!(app.buffer.cursor.col, 0, "opens at 1:1");
+        for c in keys.chars() {
+            key(&mut app, if c == '\x1b' { KeyCode::Esc } else { KeyCode::Char(c) });
+        }
+        assert_eq!(app.buffer.rope.to_string(), want, "{keys:?}");
+        assert!(app.rests_at(app.buffer.cursor), "{keys:?}");
+    }
+}
+
+/// A file opened on a heading: the cursor is on its text from the start,
+/// before any key, so the first frame and the first key agree.
+#[test]
+fn a_file_opens_with_the_cursor_on_drawn_text() {
+    let (d, app) = vault_unsettled("# Title\nbody\n");
+    assert_eq!((app.buffer.cursor.line, app.buffer.cursor.col), (0, 2));
+    assert!(app.rests_at(app.buffer.cursor));
+    std::fs::remove_dir_all(d).ok();
+}
+
+/// `vault` without the first input's settle: as `App::new` leaves it.
+fn vault_unsettled(body: &str) -> (std::path::PathBuf, App) {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let d = std::env::temp_dir().join(format!("shoin-reveal-new-{t}-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("note.md"), body).unwrap();
+    let app = App::new(Config::default(), Some(d.join("note.md")), None).unwrap();
+    (d, app)
+}
+
+/// A config reload that turns `reveal` from `cursor` to `insert` with the
+/// cursor on a marker moves it off, with no key pressed.
+#[test]
+fn a_config_reload_to_reveal_insert_moves_the_cursor_off_a_marker() {
+    let mut app = crate::test_support::app_with("x\n- item\n");
+    feed(&mut app, "j0");
+    assert_eq!(app.buffer.cursor.col, 0, "raw: on the bullet");
+    app.adopt_config(Config::default());
+    assert_eq!(app.buffer.cursor.col, 2, "on the item's text");
+    assert!(app.rests_at(app.buffer.cursor));
+    let pane = app.layout.pane(app.focus_pane).unwrap().cursor;
+    assert_eq!(pane.col, 2, "and the pane remembers it there");
+}
+
+/// A file that changed on disk under a clean buffer is reloaded between
+/// inputs; the frame after it has the cursor on drawn text.
+#[test]
+fn a_reload_from_disk_leaves_the_cursor_on_drawn_text() {
+    let (d, mut app) = vault_unsettled("# Title\nbody text\n");
+    feed(&mut app, "j0");
+    assert_eq!((app.buffer.cursor.line, app.buffer.cursor.col), (1, 0));
+    std::fs::write(d.join("note.md"), "# Title\n## Other heading\n").unwrap();
+    // Older than the settle time a half-written file is given.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    std::fs::File::options().write(true).open(d.join("note.md")).unwrap().set_modified(old).unwrap();
+    assert!(app.check_disk(), "reloaded");
+    app.before_frame();
+    assert_eq!((app.buffer.cursor.line, app.buffer.cursor.col), (1, 3));
+    std::fs::remove_dir_all(d).ok();
+}
+
+/// `500w` over a 200 KB paragraph reads the line once, not once a word.
+///
+/// ```sh
+/// cargo test --release -- --ignored perf_counted_word_motions --nocapture
+/// ```
+#[test]
+#[ignore]
+fn perf_counted_word_motions() {
+    use std::time::{Duration, Instant};
+    let unit = "word and **bold** [l](u) ";
+    let mut app = app_rendered(&format!("first\n{}\nlast\n", unit.repeat(200_000 / unit.len())));
+    feed(&mut app, "j");
+    let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    term.draw(|f| crate::render::frame::render(f, &app)).unwrap();
+    let mut worst = Duration::ZERO;
+    for keys in ["500w", "500e", "500b", "500l", "500h", "50w"] {
+        let t = Instant::now();
+        feed(&mut app, keys);
+        term.draw(|f| crate::render::frame::render(f, &app)).unwrap();
+        let took = t.elapsed();
+        eprintln!("perf_counted_word_motions: {keys:>4} {took:?}");
+        worst = worst.max(took);
+    }
+    if !cfg!(debug_assertions) {
+        assert!(worst < Duration::from_millis(50), "worst {worst:?}");
+    }
+}
+
+/// A search's reveal ends when the text changes under it: `dd` of the
+/// revealed line leaves the next one rendered.
+#[test]
+fn a_search_reveal_ends_when_the_buffer_changes() {
+    let mut app = app_rendered("see [site](https://example.com/u) now\n- item with `code` end\n");
+    feed(&mut app, "/example");
+    key(&mut app, KeyCode::Enter);
+    assert!(!app.cursor_line_rendered());
+    feed(&mut app, "dd");
+    assert_eq!(app.buffer.rope.to_string(), "- item with `code` end\n");
+    assert!(app.cursor_line_rendered(), "the line that took its place is drawn");
+    assert_ne!(app.active_set(None), ActiveSet { start: 0, end: 0 });
+    assert!(app.rests_at(app.buffer.cursor));
+
+    // An edit on the revealed line ends it too, an undo as well.
+    let mut app = app_rendered("see [site](https://example.com/u) now\n");
+    feed(&mut app, "/example");
+    key(&mut app, KeyCode::Enter);
+    assert!(!app.cursor_line_rendered());
+    feed(&mut app, "x");
+    assert!(app.cursor_line_rendered());
+}
+
+/// `f`, `F`, `t` and `T` find the characters drawn: a hidden `*` is not
+/// found, `t` stops on the drawn character before its find (never on it, as
+/// `f`), and `;` and `,` go on to the next.
+#[test]
+fn finds_on_a_rendered_line_go_by_the_characters_drawn() {
+    // A=0 ' '=1 **=2,3 bold=4..7 **=8,9 ' '=10 and=11..13 ' '=14
+    // **=15,16 big=17..19 **=20,21 ' '=22 end=23..25
+    let text = "A **bold** and **big** end\n";
+    let mut app = app_rendered(text);
+    assert_eq!(col_after(&mut app, "tb"), 1, "before the b, past nothing hidden");
+    assert_eq!(col_after(&mut app, ";"), 14, "on to the next b, before its hidden `**`");
+    assert_eq!(col_after(&mut app, ","), 5, "back: after the b of bold");
+    let mut app = app_rendered(text);
+    assert_eq!(col_after(&mut app, "fd"), 7);
+    assert_eq!(col_after(&mut app, ";"), 13);
+    assert_eq!(col_after(&mut app, ";"), 25, "past the hidden `**`");
+    assert_eq!(col_after(&mut app, ","), 13);
+    let mut app = app_rendered(text);
+    assert_eq!(col_after(&mut app, "$F*"), 25, "a hidden `*` is not there to find");
+    assert_eq!(col_after(&mut app, ";"), 25);
+    assert_eq!(col_after(&mut app, "0t*"), 0);
+    assert_eq!(col_after(&mut app, "$Tb"), 18);
+    assert_eq!(col_after(&mut app, ";"), 5);
+    assert!(app.rests_at(app.buffer.cursor));
+}
+
+/// `/pat/+1` lands on the next line's start, which is not the hit: a
+/// heading's hidden `#` there reveals nothing, and the cursor rests on its
+/// text.
+#[test]
+fn a_search_with_a_line_offset_reveals_nothing() {
+    let mut app = app_rendered("find me\n# Heading\n");
+    feed(&mut app, "/find/+1");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.buffer.cursor.line, 1);
+    assert!(app.cursor_line_rendered(), "not revealed");
+    assert_eq!(app.buffer.cursor.col, 2);
+}
+
+/// Keys handled in one input (a macro, `.`, a batch): a motion right after
+/// an edit reads the line as it now is, as it would key by key.
+#[test]
+fn a_motion_right_after_an_edit_reads_the_new_line() {
+    // `x` makes the line a heading; `0` in the same input lands past its
+    // `## `, not on the `#` the stale paragraph kind would leave visible.
+    let mut app = app_rendered("x## head\nnext\n");
+    app.sync_after_input();
+    for c in "x0".chars() {
+        app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    assert_eq!(app.buffer.line_text(0), "## head");
+    assert_eq!(app.buffer.cursor.col, 3, "on the h");
+}
+
+/// Undo and redo land on drawn text.
+#[test]
+fn undo_and_redo_land_on_drawn_text() {
+    let mut app = app_rendered("plain\n");
+    feed(&mut app, "O- **a** b");
+    esc(&mut app);
+    feed(&mut app, "j0x");
+    assert_eq!(app.buffer.rope.to_string(), "- **a** b\nlain\n");
+    feed(&mut app, "k0");
+    assert_eq!(app.buffer.cursor.col, 4, "on the a");
+    feed(&mut app, "u");
+    assert_eq!(app.buffer.rope.to_string(), "- **a** b\nplain\n");
+    assert!(app.rests_at(app.buffer.cursor), "{:?}", app.buffer.cursor);
+    let mut app2 = app_rendered("- **a** b\n");
+    feed(&mut app2, "dd");
+    feed(&mut app2, "u");
+    assert_eq!(app2.buffer.cursor.col, 4, "undo of dd: on the a, past the bullet and the `**`");
+    app2.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app2.sync_after_input();
+    feed(&mut app2, "u");
+    assert!(app2.rests_at(app2.buffer.cursor));
+}
+
+/// Two panes on one document: each pane's cursor rests on drawn text when
+/// it takes the focus, even when the other pane's edit moved the text.
+#[test]
+fn split_panes_on_one_document_rest_on_drawn_text() {
+    let mut app = app_rendered("# Title\nbody\n");
+    feed(&mut app, ":split");
+    key(&mut app, KeyCode::Enter);
+    assert!(app.rests_at(app.buffer.cursor));
+    feed(&mut app, "jI## ");
+    esc(&mut app);
+    feed(&mut app, "k");
+    assert_eq!(app.buffer.cursor.col, 3, "the goal Esc left on the b");
+    app.on_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    feed(&mut app, "wj");
+    assert_eq!((app.buffer.cursor.line, app.buffer.cursor.col), (1, 3), "on the b of the new heading");
+}
+
+/// Folds in the default mode: `zc` on a heading, and `j`/`k` over the fold
+/// land on drawn text.
+#[test]
+fn folds_land_on_drawn_text() {
+    let mut app = app_rendered("# One\ntext\n# Two\nmore\n");
+    feed(&mut app, "zc");
+    assert!(app.rests_at(app.buffer.cursor));
+    feed(&mut app, "j");
+    assert_eq!((app.buffer.cursor.line, app.buffer.cursor.col), (2, 2));
+    feed(&mut app, "k");
+    assert_eq!((app.buffer.cursor.line, app.buffer.cursor.col), (0, 2));
+}
+
+/// A mouse drag across a rendered line selects in Visual, which shows the
+/// source; the release leaves the cursor where the drag ended.
+#[test]
+fn a_mouse_drag_shows_the_source_of_the_selection() {
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut app = app_rendered("A **bold** word\nnext\n");
+    let (rows, _) = draw(&mut app, 60, 10);
+    let (row, _) = row_with(&rows, "A bold word").unwrap();
+    let from = rows[row].find("bold").unwrap() as u16;
+    let to = rows[row].find("word").unwrap() as u16;
+    let ev = |kind, column| MouseEvent { kind, column, row: row as u16, modifiers: KeyModifiers::NONE };
+    app.on_mouse(ev(MouseEventKind::Down(MouseButton::Left), from));
+    app.sync_after_input();
+    assert_eq!(app.buffer.cursor.col, 4);
+    app.on_mouse(ev(MouseEventKind::Drag(MouseButton::Left), to));
+    app.sync_after_input();
+    assert!(matches!(app.mode, Mode::Visual));
+    assert!(!app.line_rendered(0), "the selection's line shows its source");
+    esc(&mut app);
+    assert!(app.line_rendered(0) && app.rests_at(app.buffer.cursor));
 }
