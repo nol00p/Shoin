@@ -1,14 +1,15 @@
 //! Concealment — the Obsidian live-preview model.
 //!
-//! THE INVARIANT: the active line is rendered 1:1 with its source; every other
-//! line may conceal markup.
+//! THE INVARIANT: the active lines (the cursor's in Insert mode, a Visual
+//! selection's) are rendered 1:1 with their source; every other line may
+//! conceal markup, the cursor's in Normal mode included (`layout.reveal`).
 //!
-//! Because the cursor only ever sits on a 1:1 line, this mapping is needed for
-//! non-active lines only, and only for read-only concerns. The one direction
-//! anything asks for today is SCREEN -> SOURCE (`source_col`), for mouse
-//! click-to-position. Frame overlays (search
-//! matches, the selection, focus dim) are applied in SOURCE coordinates before
-//! `render` remaps them, so they need no mapping of their own.
+//! Both directions of the mapping are asked for: SCREEN -> SOURCE
+//! (`source_col`) for mouse click-to-position, and SOURCE -> SCREEN
+//! (`display_index`) for the caret on a concealed line, which only ever rests
+//! where `drawn_at` says. Frame overlays (search matches, the selection,
+//! focus dim) are applied in SOURCE coordinates before `render` remaps them,
+//! so they need no mapping of their own.
 
 use std::ops::Range;
 
@@ -89,8 +90,8 @@ pub struct ConcealCtx<'a> {
     pub tab_width: usize,
 }
 
-/// Built per visible, NON-ACTIVE line. Active lines have no map at all —
-/// `screen_col` is the identity for them.
+/// Built per line; drawn for every line not in the active set. On an active
+/// line the source is drawn as it is and the map is not used.
 #[derive(Clone, Default)]
 pub struct ConcealMap {
     /// Sorted by start, non-overlapping. Enforced by `build`, asserted in tests.
@@ -101,10 +102,11 @@ pub struct ConcealMap {
 
 /// The set of lines rendered raw this frame.
 ///
-/// Normal/Insert/Command/Search -> the cursor's line.
-/// Visual/VisualLine            -> every line the selection touches, so you
-///                                 always see the exact source you are about to
-///                                 operate on.
+/// Insert (and every mode with `layout.reveal = "cursor"`) -> the cursor's line.
+/// Visual/VisualLine -> every line the selection touches, so you always see
+///                      the exact source you are about to operate on.
+/// Normal with `layout.reveal = "insert"` -> none, but a line a search hit in
+///                      hidden text revealed (`App::active_set` decides).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ActiveSet {
     pub start: usize,
