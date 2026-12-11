@@ -156,6 +156,10 @@ impl App {
             } else {
                 cur.col
             };
+            // On a rendered line, text in the style it goes into puts
+            // without its markers (`markers::put`).
+            let (col, text) = self.put_rendered(cur.line, col, &reg.text).unwrap_or((col, reg.text));
+            reg.text = text;
             let at = Cursor::new(cur.line, col);
             if self.buffer.insert_str(at, &reg.text) {
                 // On the last character of one line of text; at the start of
@@ -166,6 +170,7 @@ impl App {
                     let n = reg.text.chars().count();
                     Cursor::new(cur.line, col + n.saturating_sub(1))
                 };
+                self.settle_put();
             }
         }
     }

@@ -301,6 +301,7 @@ impl App {
     pub(super) fn enter_insert(&mut self) {
         self.insert_repeat = None;
         self.cc_indent = None;
+        self.kept_pair = None;
         self.mode = Mode::Insert;
         self.touch_status();
     }
@@ -335,7 +336,7 @@ impl App {
             self.buffer.record_unchanged(c, false);
             return;
         }
-        if c.col >= len {
+        if c.col >= len || self.delete_chars_rendered(count, false) {
             return;
         }
         let end_col = c.col.saturating_add(count).min(len);
@@ -354,6 +355,9 @@ impl App {
         let c = self.buffer.cursor;
         if c.col == 0 {
             self.buffer.record_unchanged(c, false);
+            return;
+        }
+        if self.delete_chars_rendered(count, true) {
             return;
         }
         let start_col = c.col.saturating_sub(count);
@@ -649,6 +653,9 @@ impl App {
             end += 1;
         }
         end = end.min(self.buffer.rope.len_chars());
+        if self.operate_rendered(op, start, end) {
+            return;
+        }
         if start >= end {
             // An empty range changes nothing, but `c` still starts typing
             // there, as vim's `cT(` next to the `(` does, and every operator
@@ -880,7 +887,7 @@ impl App {
     /// Rewrite an absolute char range by a case operator. Delete + insert so
     /// it is a single history step, and so a mapping that changes length
     /// (`ß` -> `SS`) still lands correctly.
-    fn recase(&mut self, start: usize, end: usize, op: Operator) {
+    pub(super) fn recase(&mut self, start: usize, end: usize, op: Operator) {
         let text = self.buffer.rope.slice(start..end).to_string();
         let mapped = match op {
             Operator::Uppercase => text.to_uppercase(),

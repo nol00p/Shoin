@@ -519,7 +519,12 @@ impl App {
                     kind: Inclusive,
                 })
             }
-            _ => motion::resolve(&self.buffer, m, count, page, true, self.config.editor.tab_width),
+            // On a rendered line, `h`, `l` and the word motions go over
+            // the text as seen.
+            _ => match self.rendered_operator_target(m, count) {
+                Some(res) => Some(res),
+                None => motion::resolve(&self.buffer, m, count, page, true, self.config.editor.tab_width),
+            },
         };
         let Some(res) = res else {
             return self.operate_on_nothing(op, m);
