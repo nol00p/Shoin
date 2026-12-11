@@ -396,7 +396,7 @@ fn render_pane(
                 continue;
             }
             if let Some(status) = cache.diagram_status(row.line()) {
-                render_display_row(frame, app, 0, status, r, bg);
+                render_diagram_status_row(frame, app, status, r, bg);
                 leave(&mut current);
                 continue;
             }
@@ -783,6 +783,12 @@ fn render_display_row(frame: &mut Frame, app: &App, pad: usize, text: &str, rect
     frame.render_widget(Paragraph::new(line).style(Style::default().bg(bg)), rect);
 }
 
+/// Draw a diagnostic on the page background, where the error color has contrast.
+fn render_diagram_status_row(frame: &mut Frame, app: &App, text: &str, rect: Rect, bg: Color) {
+    let spans = screen_spans(text, ThemeStyle::fg(app.theme.error).to_ratatui());
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)), rect);
+}
+
 /// Draw one row of an expanded `![[…]]`.
 ///
 /// The border and the label wear `theme.text_dim` so the embed reads as a
@@ -851,6 +857,15 @@ fn render_embed_row(
                 spans
             }
         }
+        Row::Error(text) => {
+            let style = ThemeStyle::fg(theme.error).to_ratatui();
+            if framed {
+                let text = elide(text, width.saturating_sub(4));
+                framed_embed_row(screen_spans(&text, style), width, display_width(&text) as usize, dim)
+            } else {
+                screen_spans(text, style)
+            }
+        }
         Row::DiagramCaption => {
             let caption = "Mermaid diagram";
             if framed {
@@ -878,7 +893,6 @@ fn render_embed_row(
             ),
             dim,
         )],
-        Row::Error(msg) => screen_spans(msg, ThemeStyle::fg(theme.error).to_ratatui()),
         // Already styled and concealed, and cut from the line as it was
         // wrapped (`preview::drawn`): drawn as it is.
         Row::Body(shown, styles, at) => {
@@ -3050,6 +3064,89 @@ mod tests {
         app.embed_mode = crate::transclude::Mode::Short;
         app.refresh_blocks();
         (d, app)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn mermaid_diagnostics_use_the_error_color_on_the_page() {
+        use crate::render::theme::ColorDepth;
+        use std::time::{Duration, Instant};
+
+        let fence = "```mermaid\ngraph TD\nA-->B\n```\n";
+        let (dir, mut app) = composition(&format!("top\n\n{fence}\n![[frag]]\n"), fence);
+        app.config.layout.measure = 100;
+        app.config.transclude.border = true;
+        app.config.markdown.mermaid_renderer = Some(dir.join("missing-renderer").display().to_string());
+
+        let message = crate::render::mermaid::Failure::MissingExecutable.message();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let buf = render_to(&app, 120, 24);
+            if (0..24).filter(|&y| row_text(&buf, y).contains(message)).count() == 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "both Mermaid diagnostics should be visible");
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll_mermaid();
+        }
+
+        for depth in [ColorDepth::TrueColor, ColorDepth::Indexed256, ColorDepth::Basic16] {
+            pin_theme(&mut app);
+            app.theme.adapt(depth);
+            let bg = app.theme.background.to_ratatui();
+            let fg = app.theme.error.to_ratatui();
+            assert_ne!(fg, bg, "{depth:?}");
+            let buf = render_to(&app, 120, 24);
+            let mut count = 0;
+            for y in 0..24 {
+                let row = row_text(&buf, y);
+                let Some(start) = row.find(message) else { continue };
+                let x = display_width(&row[..start]);
+                for col in x..x + display_width(message) {
+                    assert_eq!((buf[(col, y)].fg, buf[(col, y)].bg), (fg, bg), "{depth:?}: {row}");
+                }
+                if count == 1 {
+                    assert_eq!(buf[(x - 2, y)].symbol(), "│");
+                    assert_eq!(buf[(x - 2, y)].fg, app.theme.text_dim.to_ratatui());
+                }
+                count += 1;
+            }
+            assert_eq!(count, 2, "{depth:?}");
+            assert!((0..24).any(|y| row_text(&buf, y).contains("A-->B")), "the source stays visible");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_generated_nested_embed_error_uses_the_error_color() {
+        let fragment = "> **Missing embed** in authored prose\n\n![[missing]]\n";
+        let (dir, mut app) = composition("top\n\n![[frag]]\n", fragment);
+        app.config.transclude.border = true;
+        for mode in [crate::transclude::Mode::Rec, crate::transclude::Mode::Full] {
+            app.embed_mode = mode;
+            let buf = render_to(&app, 80, 24);
+            for (text, is_error) in [("authored prose", false), ("no note called", true)] {
+                let (y, x) = (0..24).find_map(|y| {
+                    let row = row_text(&buf, y);
+                    row.find(text).map(|i| (y, display_width(&row[..i])))
+                }).unwrap();
+                for col in x..x + display_width(text) {
+                    assert_eq!(buf[(col, y)].fg == app.theme.error.to_ratatui(), is_error);
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reloading_without_a_config_uses_the_status_error_color() {
+        let mut app = app_with("top\n");
+        app.run_command("reload");
+        let buf = render_to(&app, 80, 24);
+        let row = row_text(&buf, 23);
+        let x = display_width(&row[..row.find("no config file to reload").unwrap()]);
+        // The truecolor status bar uses ANSI red for errors.
+        assert_eq!(buf[(x, 23)].fg, ratatui::style::Color::Red);
     }
 
     /// A scratch vault with a 400×400 PNG header, and an app editing a note
