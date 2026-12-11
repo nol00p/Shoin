@@ -9,6 +9,7 @@
 //!   * **An unresolved link becomes a visible placeholder**, never an empty
 //!     gap — the same reason. You should not be able to export a hole.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
@@ -153,6 +154,8 @@ struct Walk<'a> {
     stack: Vec<PathBuf>,
     /// Every embedded file read, canonical, each once.
     sources: Vec<PathBuf>,
+    /// Byte ranges of the generated diagnostics in the flat document.
+    errors: Vec<Range<usize>>,
 }
 
 impl<'a> Walk<'a> {
@@ -163,6 +166,7 @@ impl<'a> Walk<'a> {
             base: base_of(top),
             stack: Vec::new(),
             sources: Vec::new(),
+            errors: Vec::new(),
         }
     }
 
@@ -199,8 +203,7 @@ impl<'a> Walk<'a> {
             let target = match link::resolve(&link, from, &self.root) {
                 Ok(p) => p,
                 Err(e) => {
-                    out.push_str(&placeholder(&link, &e.to_string()));
-                    out.push('\n');
+                    self.push_error(out, &link, &e.to_string());
                     continue;
                 }
             };
@@ -218,8 +221,7 @@ impl<'a> Walk<'a> {
             let body = match shape(&target, &link, cfg, depth, &self.base) {
                 Ok(b) => b,
                 Err(e) => {
-                    out.push_str(&placeholder(&link, &e.to_string()));
-                    out.push('\n');
+                    self.push_error(out, &link, &e.to_string());
                     continue;
                 }
             };
@@ -232,6 +234,13 @@ impl<'a> Walk<'a> {
             self.stack.pop();
         }
         Ok(())
+    }
+
+    fn push_error(&mut self, out: &mut String, link: &Link, why: &str) {
+        let start = out.len();
+        out.push_str(&placeholder(link, why));
+        out.push('\n');
+        self.errors.push(start..out.len());
     }
 }
 
@@ -296,27 +305,48 @@ fn picture_dest(target: &Path, base: &Path) -> String {
     }
 }
 
-/// Flatten ONE link, for live preview.
+pub(super) struct PreviewText {
+    pub text: String,
+    pub error_lines: Vec<usize>,
+}
+
+/// Flatten ONE link for live preview, with the line numbers of generated
+/// placeholders so the renderer can style them without guessing from prose.
 ///
 /// `recurse` is the difference between the `long`/`full` modes and `short`:
 /// with it off, a nested `![[…]]` inside the target stays as its own text on
 /// screen; with it on, the result is what `:export` would write for that link.
-pub fn flatten_link(
+pub(super) fn flatten_link(
     link: &Link,
     from: &Path,
     cfg: &TranscludeConfig,
     recurse: bool,
-) -> Result<String> {
+) -> Result<PreviewText> {
     let mut w = Walk::new(from, cfg);
     let target = link::resolve(link, from, &w.root).map_err(|e| anyhow::anyhow!("{e}"))?;
     let body = shape(&target, link, cfg, 0, &w.base)?;
     if !recurse {
-        return Ok(link::strip_block_ids(&body));
+        return Ok(PreviewText { text: link::strip_block_ids(&body), error_lines: Vec::new() });
     }
     w.stack = vec![canonical(from), canonical(&target)];
     let mut out = String::new();
     w.expand(&body, &target, 1, &mut out)?;
-    Ok(link::strip_block_ids(&out))
+    let mut error_lines = Vec::new();
+    if !w.errors.is_empty() {
+        let mut errors = w.errors.iter().peekable();
+        let mut offset = 0;
+        // Stripping block IDs preserves line numbers.
+        for (i, line) in out.split_inclusive('\n').enumerate() {
+            while errors.peek().is_some_and(|range| range.end <= offset) {
+                errors.next();
+            }
+            if errors.peek().is_some_and(|range| range.contains(&offset)) {
+                error_lines.push(i);
+            }
+            offset += line.len();
+        }
+    }
+    Ok(PreviewText { text: link::strip_block_ids(&out), error_lines })
 }
 
 /// Mark unresolved embeds in the output so missing content is visible

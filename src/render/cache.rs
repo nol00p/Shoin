@@ -35,8 +35,10 @@
 //! applied to a clone of the cached spans, for VISIBLE lines only — which is
 //! what keeps the expensive work O(viewport) while the row index stays O(lines).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
+
+use ratatui::layout::Size;
 
 use crate::app::{App, BufferState};
 use crate::render::pane::PaneId;
@@ -242,7 +244,7 @@ pub struct RenderCache {
     /// top to bottom.
     laid_out: Vec<std::ops::Range<usize>>,
     diagrams: BTreeMap<usize, DiagramLayout>,
-    pictures: BTreeMap<usize, Picture>,
+    pictures: BTreeMap<usize, (Picture, u16)>,
     /// The embeds holding Mermaid fences drawn in this index, by line: the
     /// expansion when a diagram or a status changed it, and where each
     /// fence's rows are in what it draws.
@@ -255,10 +257,9 @@ pub struct RenderCache {
     fences: HashMap<u64, FenceMemo>,
     /// The same for each embed holding a fence, by the embed line's serial.
     embed_previews: HashMap<u64, EmbedMemo>,
-    /// What the kept outcomes were found against, and a number that moves
-    /// whenever it changes: an outcome found at another is found again.
-    outcome_key: Option<OutcomeKey>,
-    outcome_epoch: u64,
+    /// Recent outcome keys, bounded by the number of panes. The index pass
+    /// at which a key was added identifies its cached outcomes.
+    outcome_keys: VecDeque<(OutcomeKey, u64)>,
     /// Display blocks laid out since startup. Instrumentation, like `builds`:
     /// it grows when a block changes, not with frames or cursor moves.
     layouts: u64,
@@ -302,9 +303,7 @@ struct FenceMemo {
     serials: Vec<u64>,
     /// The body as the renderer is given it: `None` when it is too large.
     body: Option<Arc<str>>,
-    /// The `RenderCache::outcome_epoch` `outcome` was found at, 0 for none.
-    epoch: u64,
-    outcome: FenceOutcome,
+    outcomes: BTreeMap<u64, FenceOutcome>,
     /// The index that last drew the fence: one gone from the text is let go.
     seen: u64,
 }
@@ -315,14 +314,13 @@ enum FenceOutcome {
     /// A status row over the source.
     Status(&'static str),
     Diagram(DiagramLayout),
-    Picture(Picture),
+    Picture { picture: Picture, pad: u16 },
 }
 
 /// An embed's Mermaid previews, kept between row indexes like a fence's.
 struct EmbedMemo {
-    epoch: u64,
     seen: u64,
-    preview: Arc<EmbedPreview>,
+    previews: BTreeMap<u64, Arc<EmbedPreview>>,
 }
 
 /// What an embed holding Mermaid fences draws: `expansion` in place of its
@@ -338,6 +336,7 @@ struct OutcomeKey {
     /// `App::mermaid_revision`: moves with every result the renderer has.
     revision: u64,
     measure: u16,
+    picture_rows: u16,
     graphics: bool,
     bordered: bool,
     tab: usize,
@@ -348,19 +347,18 @@ struct OutcomeKey {
 /// `indent` is its opener's, in cells.
 fn fence_outcome(
     renderer: &crate::render::diagrams::Diagrams,
-    executable: &str,
+    key: &OutcomeKey,
     body: Option<&str>,
-    graphics: bool,
-    measure: u16,
     indent: u16,
-    tab: usize,
 ) -> FenceOutcome {
     let Some(body) = body else { return FenceOutcome::Status("Mermaid source is too large") };
-    let room = measure.saturating_sub(indent);
-    if graphics {
+    let room = key.measure.saturating_sub(indent);
+    let executable = &key.executable;
+    if key.graphics {
         if let Some(PicturePreview::Ready(bytes)) = renderer.cached_png(executable, body) {
-            if let Some(picture) = crate::image::mermaid_picture(bytes, room) {
-                return FenceOutcome::Picture(picture);
+            if let Some(picture) = crate::image::mermaid_picture(bytes, room, key.picture_rows) {
+                let pad = indent + (room - picture.cols) / 2;
+                return FenceOutcome::Picture { picture, pad };
             }
         }
     }
@@ -368,11 +366,12 @@ fn fence_outcome(
         None | Some(Preview::Pending) => FenceOutcome::Source,
         Some(Preview::Failed(error)) => FenceOutcome::Status(error.message()),
         Some(Preview::Ready(rows)) => {
-            let width = rows.iter().map(|row| text_width(row, tab)).max().unwrap_or(0);
-            if width == 0 || width > room {
+            let width = rows.iter().map(|row| crate::render::mermaid::row_width(row)).max().unwrap_or(0);
+            if width == 0 {
                 return FenceOutcome::Status("Mermaid diagram does not fit");
             }
-            let pad = usize::from(indent + (room - width) / 2);
+            let pad = usize::from(indent.min(key.measure.saturating_sub(1)))
+                + usize::from(room).saturating_sub(width) / 2;
             FenceOutcome::Diagram(DiagramLayout { rows, pad })
         }
     }
@@ -400,6 +399,7 @@ struct IndexKey {
     spacing: u16,
     mermaid_revision: u64,
     mermaid_graphics: bool,
+    preview_size: Size,
     folded: Hidden,
 }
 
@@ -410,7 +410,12 @@ impl RenderCache {
     /// showing another one call `sync_doc` directly.
     pub fn sync(&mut self, app: &App, measure: u16) {
         let doc = &app.docs[app.current()];
-        self.sync_doc(app, doc, app.focus_pane, measure);
+        // View motions use the focused pane's geometry from the last frame.
+        let preview_size = self.indexed.as_ref().map_or(Size::new(measure, 0), |key| {
+            let width = if key.measure == measure { key.preview_size.width } else { measure };
+            Size::new(width, key.preview_size.height)
+        });
+        self.sync_doc(app, doc, app.focus_pane, measure, preview_size);
     }
 
     /// Bring the cache in step with `doc` at `measure`, with the row index as
@@ -423,7 +428,7 @@ impl RenderCache {
     /// The parse is shared by every pane on the document; only the row index
     /// is per pane, and it is rebuilt on every sync anyway (integer work), so
     /// a second pane folding differently costs nothing extra.
-    pub fn sync_doc(&mut self, app: &App, doc: &BufferState, pane: PaneId, measure: u16) {
+    pub fn sync_doc(&mut self, app: &App, doc: &BufferState, pane: PaneId, measure: u16, preview_size: Size) {
         let n = doc.buffer.line_count();
 
         if !self.key.as_ref().is_some_and(|k| k.matches(app, doc)) {
@@ -532,6 +537,7 @@ impl RenderCache {
             self.seen = Some(doc.buffer.rope.clone());
         }
 
+        let mermaid_graphics = graphics_enabled(app);
         let key = IndexKey {
             pane,
             measure,
@@ -544,11 +550,12 @@ impl RenderCache {
             conceal: app.config.layout.conceal,
             spacing: app.config.layout.line_spacing,
             mermaid_revision: app.mermaid_revision,
-            mermaid_graphics: graphics_enabled(app),
+            mermaid_graphics,
+            preview_size: Size::new(preview_size.width, if mermaid_graphics { preview_size.height } else { 0 }),
             folded: hidden::of(doc.folds_in(pane), &[]),
         };
         if self.indexed.as_ref() != Some(&key) {
-            self.index(app, doc, pane, n);
+            self.index(app, doc, pane, n, key.preview_size);
             self.indexed = Some(key);
         }
     }
@@ -590,7 +597,7 @@ impl RenderCache {
     /// Rebuild the line → first-row index for this frame's active set. Integer
     /// work only, so a cursor move that re-reveals a line costs O(lines) adds
     /// rather than a re-parse.
-    fn index(&mut self, app: &App, doc: &BufferState, pane: PaneId, n: usize) {
+    fn index(&mut self, app: &App, doc: &BufferState, pane: PaneId, n: usize, preview_size: Size) {
         let conceal_on = app.config.layout.conceal && doc.buffer.syntax.draws_math();
         let spacing = app.config.layout.line_spacing.min(crate::render::layout::MAX_LINE_SPACING) as usize;
         // Only the document under the cursor has an active (raw) line. A pane
@@ -626,7 +633,7 @@ impl RenderCache {
                     self.laid_out.push(b);
                 }
             }
-            self.index_mermaid(app, doc, current);
+            self.index_mermaid(app, doc, current, preview_size);
             self.laid_out.sort_unstable_by_key(|b| b.start);
         } else if !conceal_on {
             // No diagram is drawn with concealment off: the fences' memos
@@ -682,7 +689,7 @@ impl RenderCache {
     /// `embed_previews`) while its lines and the renderer's results are the
     /// same, so a cursor move costs a comparison of line serials per fence,
     /// not a copy of every body.
-    fn index_mermaid(&mut self, app: &App, doc: &BufferState, current: bool) {
+    fn index_mermaid(&mut self, app: &App, doc: &BufferState, current: bool, preview_size: Size) {
         let Some(executable) = app.config.markdown.mermaid_renderer.as_deref().filter(|s| !s.is_empty()) else {
             self.fences.clear();
             self.embed_previews.clear();
@@ -694,17 +701,28 @@ impl RenderCache {
         let bordered = app.config.transclude.border && app.embed_mode.framed();
         let key = OutcomeKey {
             revision: app.mermaid_revision,
-            measure: self.measure,
+            measure: preview_size.width,
+            picture_rows: preview_size.height,
             graphics,
             bordered,
             tab,
             executable: executable.to_string(),
         };
-        if self.outcome_key.as_ref() != Some(&key) {
-            self.outcome_key = Some(key);
-            self.outcome_epoch += 1;
+        let pass = self.indexes;
+        let epoch = if let Some(i) = self.outcome_keys.iter().position(|(cached, _)| cached == &key) {
+            let entry = self.outcome_keys.remove(i).unwrap();
+            let epoch = entry.1;
+            self.outcome_keys.push_back(entry);
+            epoch
+        } else {
+            self.outcome_keys.push_back((key.clone(), pass));
+            pass
+        };
+        let pane_count = app.layout.count();
+        while self.outcome_keys.len() > pane_count {
+            self.outcome_keys.pop_front();
         }
-        let (epoch, pass, measure) = (self.outcome_epoch, self.indexes, self.measure);
+        let valid = |epoch: &u64| self.outcome_keys.iter().any(|(_, cached)| cached == epoch);
         for block in hidden::mermaid_blocks(&doc.blocks) {
             if (current && app.active.start < block.end && app.active.end >= block.start)
                 || self.folded.count_in(block.clone()) != 0
@@ -717,24 +735,23 @@ impl RenderCache {
             let memo = self.fences.entry(opener.id).or_insert_with(|| FenceMemo {
                 serials: Vec::new(),
                 body: None,
-                epoch: 0,
-                outcome: FenceOutcome::Source,
+                outcomes: BTreeMap::new(),
                 seen: 0,
             });
             if !memo.serials.iter().copied().eq(lines.iter().map(serial)) {
                 memo.serials = lines.iter().map(serial).collect();
                 memo.body = diagram_body(doc, block).map(Arc::from);
-                memo.epoch = 0;
+                memo.outcomes.clear();
             }
             memo.seen = pass;
-            if memo.epoch != epoch {
+            memo.outcomes.retain(|epoch, _| valid(epoch));
+            let outcome = memo.outcomes.entry(epoch).or_insert_with(|| {
                 let source = &opener.source;
                 let prefix = source.len() - source.trim_start_matches([' ', '\t']).len();
                 let indent = text_width(&source[..prefix], tab);
-                memo.outcome = fence_outcome(&renderer, executable, memo.body.as_deref(), graphics, measure, indent, tab);
-                memo.epoch = epoch;
-            }
-            match &memo.outcome {
+                fence_outcome(&renderer, &key, memo.body.as_deref(), indent)
+            });
+            match outcome {
                 FenceOutcome::Source => {}
                 FenceOutcome::Status(message) => {
                     self.diagram_status.insert(block.start, message);
@@ -743,8 +760,8 @@ impl RenderCache {
                     self.diagrams.insert(block.start, layout.clone());
                     self.laid_out.push(block.clone());
                 }
-                FenceOutcome::Picture(picture) => {
-                    self.pictures.insert(block.start, picture.clone());
+                FenceOutcome::Picture { picture, pad } => {
+                    self.pictures.insert(block.start, (picture.clone(), *pad));
                     self.laid_out.push(block.clone());
                 }
             }
@@ -760,26 +777,26 @@ impl RenderCache {
             let Some(base) = entry.embed.as_ref() else { continue };
             self.embed_openers.push(line);
             let memo = self.embed_previews.entry(entry.id).or_insert_with(|| EmbedMemo {
-                epoch: 0,
                 seen: 0,
-                preview: Arc::new(EmbedPreview { expansion: None, ranges: Vec::new() }),
+                previews: BTreeMap::new(),
             });
             memo.seen = pass;
-            if memo.epoch != epoch {
+            memo.previews.retain(|epoch, _| valid(epoch));
+            let preview = memo.previews.entry(epoch).or_insert_with(|| {
                 let (expansion, ranges) = preview::mermaid_expansion(
                     base,
                     &entry.embed_diagrams,
                     &renderer,
                     executable,
-                    measure,
+                    preview_size.width,
+                    preview_size.height,
                     bordered,
                     graphics,
                     tab,
                 );
-                memo.preview = Arc::new(EmbedPreview { expansion, ranges });
-                memo.epoch = epoch;
-            }
-            self.diagram_embeds.insert(line, Arc::clone(&memo.preview));
+                Arc::new(EmbedPreview { expansion, ranges })
+            });
+            self.diagram_embeds.insert(line, Arc::clone(preview));
         }
         self.embed_previews.retain(|_, memo| memo.seen == pass);
     }
@@ -945,7 +962,16 @@ impl RenderCache {
     }
 
     pub fn mermaid_picture(&self, line: usize) -> Option<&Picture> {
-        self.pictures.get(&line)
+        self.pictures.get(&line).map(|(picture, _)| picture)
+    }
+
+    /// The picture and its inset from the left of the text column.
+    pub fn mermaid_picture_box(&self, line: usize) -> Option<(&Picture, u16)> {
+        self.pictures.get(&line).map(|(picture, pad)| (picture, *pad))
+    }
+
+    pub fn is_mermaid_diagram(&self, line: usize) -> bool {
+        self.diagrams.contains_key(&line)
     }
 
     pub fn embed(&self, line: usize) -> Option<&Expansion> {
@@ -991,6 +1017,12 @@ impl RenderCache {
     #[cfg(test)]
     pub fn measure(&self) -> u16 {
         self.measure
+    }
+
+    /// The preview geometry used by the current row index.
+    #[cfg(test)]
+    pub fn preview_size(&self) -> Size {
+        self.indexed.as_ref().map_or(Size::new(self.measure, 0), |key| key.preview_size)
     }
 
     /// Row indexes built since startup.
@@ -1630,6 +1662,58 @@ mod tests {
         (0..200)
             .map(|i| format!("line {i} with some **bold** text\n"))
             .collect()
+    }
+
+    #[test]
+    fn fence_outcome_prefers_a_picture_and_keeps_wide_text_as_a_preview() {
+        use crate::render::diagrams::Diagrams;
+
+        let mut renderer = Diagrams::stub(
+            |source| Preview::Ready(vec![source.to_owned()].into()),
+            test_support::sized_png(192, 96).into(),
+        );
+        let body = "👩‍💻abcdefghij";
+        let mut key = OutcomeKey {
+            revision: 0,
+            measure: 12,
+            picture_rows: 10,
+            graphics: true,
+            bordered: false,
+            tab: 4,
+            executable: "stub".into(),
+        };
+        renderer.request(&key.executable, body);
+        renderer.request_png(&key.executable, body);
+        assert!(renderer.complete());
+
+        let FenceOutcome::Picture { picture, pad } = fence_outcome(&renderer, &key, Some(body), 2) else {
+            panic!("a fitting picture takes precedence over wide text");
+        };
+        assert_eq!((picture.cols, pad), (10, 2));
+
+        for (graphics, picture_rows) in [(false, 10), (true, 0)] {
+            key.graphics = graphics;
+            key.picture_rows = picture_rows;
+            let FenceOutcome::Diagram(layout) = fence_outcome(&renderer, &key, Some(body), 2) else {
+                panic!("wide text remains a diagram for clipping");
+            };
+            assert_eq!(layout.pad, 2);
+            assert_eq!(layout.rows[0], body);
+        }
+
+        key.measure = 16;
+        let FenceOutcome::Diagram(layout) = fence_outcome(&renderer, &key, Some(body), 2) else {
+            panic!("the ZWJ emoji fits in two cells");
+        };
+        assert_eq!(layout.pad, 3);
+
+        let zero_width = "\u{200d}";
+        renderer.request(&key.executable, zero_width);
+        assert!(renderer.complete());
+        assert!(matches!(
+            fence_outcome(&renderer, &key, Some(zero_width), 0),
+            FenceOutcome::Status("Mermaid diagram does not fit"),
+        ));
     }
 
     /// The fences' memos go with concealment: off, nothing is drawn as a

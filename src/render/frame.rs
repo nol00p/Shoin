@@ -38,6 +38,11 @@ use crate::tree::{Entry, FileTree, IconKind};
 pub const STATUS_ROWS: u16 = 1;
 
 pub fn render(frame: &mut Frame, app: &App) {
+    render_with_picture_height(frame, app, None);
+}
+
+/// Styled print draws into a page buffer whose height differs from the terminal.
+pub(crate) fn render_with_picture_height(frame: &mut Frame, app: &App, picture_rows: Option<u16>) {
     let area = frame.area();
     // Recomputed every frame: an overlay that closed must stop withholding the
     // pictures it was covering.
@@ -96,7 +101,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     let (focused, others): (Vec<_>, Vec<_>) = geo.panes.iter().copied().partition(|(id, _)| *id == app.focus_pane);
     for (id, rect) in others.into_iter().chain(focused) {
         let Some(pane) = app.layout.pane(id) else { continue };
-        if let Some(pos) = render_pane(frame, app, pane, rect, id == app.focus_pane, mermaid_limit) {
+        if let Some(pos) = render_pane(frame, app, pane, rect, id == app.focus_pane, mermaid_limit, picture_rows) {
             caret = Some(pos);
         }
     }
@@ -275,6 +280,7 @@ fn render_pane(
     rect: Rect,
     focused: bool,
     mermaid_limit: usize,
+    picture_rows: Option<u16>,
 ) -> Option<Position> {
     let cfg = &app.config;
     let bg = app.theme.background.to_ratatui();
@@ -299,7 +305,10 @@ fn render_pane(
     lay.number_gutter = number_gutter_width(numbers, doc.buffer.line_count(), lay.margin_left);
 
     let mut cache = doc.cache.borrow_mut();
-    cache.sync_doc(app, doc, pane.id, lay.measure);
+    let picture_rows = picture_rows.unwrap_or_else(|| rect.height.saturating_sub(2).min(lay.height));
+    let preview_width = lay.measure.min(rect.width.saturating_sub(lay.margin_left));
+    let preview_size = ratatui::layout::Size::new(preview_width, picture_rows);
+    cache.sync_doc(app, doc, pane.id, lay.measure, preview_size);
 
     // The focused pane follows the document's live cursor; every other pane
     // anchors on its OWN, clamped — an edit in another pane can have moved the
@@ -386,23 +395,28 @@ fn render_pane(
             let r = Rect {
                 x: text_area.x,
                 y: text_area.y + i as u16,
-                width: lay.measure,
+                width: preview_width,
                 height: 1,
             };
             // A laid-out display block's rows aren't in the rope either.
             if let Some((pad, text)) = cache.display_row(row.line(), index) {
-                render_display_row(frame, app, pad, text, r, bg);
+                if cache.is_mermaid_diagram(row.line()) {
+                    let mut spans = diagram_spans(app, text, usize::from(r.width).saturating_sub(pad));
+                    spans.insert(0, Span::raw(" ".repeat(pad)));
+                    frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)), r);
+                } else {
+                    render_display_row(frame, app, pad, text, r, bg);
+                }
                 leave(&mut current);
                 continue;
             }
             if let Some(status) = cache.diagram_status(row.line()) {
-                render_display_row(frame, app, 0, status, r, bg);
+                render_diagram_status_row(frame, app, status, r, bg);
                 leave(&mut current);
                 continue;
             }
             let view = (text_area.y, text_area.y + lay.height);
-            if let Some(pic) = cache.mermaid_picture(row.line()) {
-                let pad = r.width.saturating_sub(pic.cols) / 2;
+            if let Some((pic, pad)) = cache.mermaid_picture_box(row.line()) {
                 let picture_rect = Rect { x: r.x + pad, width: r.width - pad, ..r };
                 let mut spans = picture_spans(
                     app, pic, row.line(), 0, index, picture_rect, view, frame.area().width, "Mermaid diagram",
@@ -762,12 +776,12 @@ fn picture_spans(
 }
 
 /// Keep the right-hand border of a note embed aligned by display cells.
-fn framed_embed_row(
-    mut spans: Vec<Span<'static>>,
+fn framed_embed_row<'a>(
+    mut spans: Vec<Span<'a>>,
     width: usize,
     used: usize,
     dim: Style,
-) -> Vec<Span<'static>> {
+) -> Vec<Span<'a>> {
     spans.insert(0, Span::styled("\u{2502} ", dim));
     spans.push(Span::styled(
         " ".repeat(width.saturating_sub(used + 4)) + " \u{2502}",
@@ -781,6 +795,32 @@ fn render_display_row(frame: &mut Frame, app: &App, pad: usize, text: &str, rect
     let style = ThemeStyle { fg: app.theme.code, bg: app.theme.code_bg, attrs: Default::default() }.to_ratatui();
     let line = Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(text.to_string(), style)]);
     frame.render_widget(Paragraph::new(line).style(Style::default().bg(bg)), rect);
+}
+
+/// Keep complete graphemes and put the continuation marker in the last cell.
+fn diagram_spans<'a>(app: &App, text: &'a str, cells: usize) -> Vec<Span<'a>> {
+    use crate::render::mermaid::{row_prefix, row_width};
+
+    let style = ThemeStyle { fg: app.theme.code, bg: app.theme.code_bg, attrs: Default::default() }.to_ratatui();
+    if cells == 0 {
+        return Vec::new();
+    }
+    if row_width(text) <= cells {
+        return vec![Span::styled(text, style)];
+    }
+
+    let (prefix, used) = row_prefix(text, cells - 1);
+    vec![
+        Span::styled(prefix, style),
+        Span::styled(" ".repeat(cells - used - 1), style),
+        Span::styled("…", style.fg(app.theme.text_dim.to_ratatui())),
+    ]
+}
+
+/// Draw a diagnostic on the page background, where the error color has contrast.
+fn render_diagram_status_row(frame: &mut Frame, app: &App, text: &str, rect: Rect, bg: Color) {
+    let spans = screen_spans(text, ThemeStyle::fg(app.theme.error).to_ratatui());
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)), rect);
 }
 
 /// Draw one row of an expanded `![[…]]`.
@@ -821,37 +861,46 @@ fn render_embed_row(
                 return;
             };
             let Row::Image(pic) = &exp.rows[first] else { return };
-            let caption = match exp.rows.get(first + usize::from(pic.rows)) {
-                Some(Row::Caption(text)) => text.as_str(),
-                Some(Row::DiagramCaption) => "Mermaid diagram",
-                _ => "",
+            let (caption, indent) = match exp.rows.get(first + usize::from(pic.rows)) {
+                Some(Row::Caption(text)) => (text.as_str(), 0),
+                Some(Row::DiagramCaption { indent }) => ("Mermaid diagram", *indent),
+                _ => ("", 0),
             };
             let room = rect.width.saturating_sub(if framed { 4 } else { 0 });
-            let pad = if framed { room.saturating_sub(pic.cols) / 2 } else { 0 };
+            let pad = indent + if framed { room.saturating_sub(indent + pic.cols) / 2 } else { 0 };
             let picture_rect = Rect {
-                x: rect.x + if framed { 2 + pad } else { 0 },
+                x: rect.x + pad + if framed { 2 } else { 0 },
                 width: room.saturating_sub(pad),
                 ..rect
             };
             let mut spans = picture_spans(app, pic, line, first, index, picture_rect, view, frame.area().width, caption);
+            spans.insert(0, Span::raw(" ".repeat(usize::from(pad))));
             if framed {
-                spans.insert(0, Span::raw(" ".repeat(usize::from(pad))));
                 framed_embed_row(spans, width, usize::from(pad + pic.cols), dim)
             } else {
                 spans
             }
         }
         Row::Diagram(text) => {
-            let text = elide(text, width.saturating_sub(if framed { 4 } else { 0 }));
-            let style = ThemeStyle { fg: theme.code, bg: theme.code_bg, attrs: Default::default() }.to_ratatui();
-            let spans = screen_spans(&text, style);
+            let inner = width.saturating_sub(if framed { 4 } else { 0 });
+            let spans = diagram_spans(app, text, inner);
             if framed {
-                framed_embed_row(spans, width, display_width(&text) as usize, dim)
+                let used = crate::render::mermaid::row_width(text).min(inner);
+                framed_embed_row(spans, width, used, dim)
             } else {
                 spans
             }
         }
-        Row::DiagramCaption => {
+        Row::Error(text) => {
+            let style = ThemeStyle::fg(theme.error).to_ratatui();
+            if framed {
+                let text = elide(text, width.saturating_sub(4));
+                framed_embed_row(screen_spans(&text, style), width, display_width(&text) as usize, dim)
+            } else {
+                screen_spans(text, style)
+            }
+        }
+        Row::DiagramCaption { .. } => {
             let caption = "Mermaid diagram";
             if framed {
                 framed_embed_row(screen_spans(caption, dim), width, caption.len(), dim)
@@ -878,10 +927,9 @@ fn render_embed_row(
             ),
             dim,
         )],
-        Row::Error(msg) => screen_spans(msg, ThemeStyle::fg(theme.error).to_ratatui()),
         // Already styled and concealed, and cut from the line as it was
         // wrapped (`preview::drawn`): drawn as it is.
-        Row::Body(shown, styles, at) => {
+        Row::Body(shown, styles, at) | Row::BodyError(shown, styles, at) => {
             let bordered = app.config.transclude.border && app.embed_mode.framed();
             let mut out = if bordered {
                 vec![Span::styled("\u{2502} ".to_string(), dim)]
@@ -891,7 +939,14 @@ fn render_embed_row(
             let chars: Vec<char> = shown.chars().collect();
             let tab = app.config.editor.tab_width;
             // The row's tabs reach the stops of the whole embedded line.
-            out.extend(tabs_as_spaces(window_spans(&chars, styles, 0, chars.len()), &chars, *at, tab));
+            let mut spans = window_spans(&chars, styles, 0, chars.len());
+            if matches!(row, Row::BodyError(..)) {
+                let fg = theme.error.to_ratatui();
+                for span in &mut spans {
+                    span.style = span.style.fg(fg);
+                }
+            }
+            out.extend(tabs_as_spaces(spans, &chars, *at, tab));
             // Pad to the closing bar so the box has a straight right edge. The
             // content was wrapped to fit between the bars, so this only ever
             // adds space — but it is measured in display cells, not chars, so a
@@ -3212,6 +3267,144 @@ mod tests {
         app.embed_mode = crate::transclude::Mode::Short;
         app.refresh_blocks();
         (d, app)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn mermaid_diagnostics_use_the_error_color_on_the_page() {
+        use crate::render::theme::ColorDepth;
+        use std::time::{Duration, Instant};
+
+        let fence = "```mermaid\ngraph TD\nA-->B\n```\n";
+        let (dir, mut app) = composition(&format!("top\n\n{fence}\n![[frag]]\n"), fence);
+        app.config.layout.measure = 100;
+        app.config.transclude.border = true;
+        app.config.markdown.mermaid_renderer = Some(dir.join("missing-renderer").display().to_string());
+
+        let message = crate::render::mermaid::Failure::MissingExecutable.message();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let buf = render_to(&app, 120, 24);
+            if (0..24).filter(|&y| row_text(&buf, y).contains(message)).count() == 2 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "both Mermaid diagnostics should be visible");
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll_mermaid();
+        }
+
+        for depth in [ColorDepth::TrueColor, ColorDepth::Indexed256, ColorDepth::Basic16] {
+            pin_theme(&mut app);
+            app.theme.adapt(depth);
+            let bg = app.theme.background.to_ratatui();
+            let fg = app.theme.error.to_ratatui();
+            assert_ne!(fg, bg, "{depth:?}");
+            let buf = render_to(&app, 120, 24);
+            let mut count = 0;
+            for y in 0..24 {
+                let row = row_text(&buf, y);
+                let Some(start) = row.find(message) else { continue };
+                let x = display_width(&row[..start]);
+                for col in x..x + display_width(message) {
+                    assert_eq!((buf[(col, y)].fg, buf[(col, y)].bg), (fg, bg), "{depth:?}: {row}");
+                }
+                if count == 1 {
+                    assert_eq!(buf[(x - 2, y)].symbol(), "│");
+                    assert_eq!(buf[(x - 2, y)].fg, app.theme.text_dim.to_ratatui());
+                }
+                count += 1;
+            }
+            assert_eq!(count, 2, "{depth:?}");
+            assert!((0..24).any(|y| row_text(&buf, y).contains("A-->B")), "the source stays visible");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_generated_nested_embed_error_uses_the_error_color() {
+        let fragment = "> **Missing embed** in authored prose\n\n![[missing]]\n";
+        let (dir, mut app) = composition("top\n\n![[frag]]\n", fragment);
+        app.config.transclude.border = true;
+        for mode in [crate::transclude::Mode::Rec, crate::transclude::Mode::Full] {
+            app.embed_mode = mode;
+            let buf = render_to(&app, 80, 24);
+            for (text, is_error) in [("authored prose", false), ("no note called", true)] {
+                let (y, x) = (0..24).find_map(|y| {
+                    let row = row_text(&buf, y);
+                    row.find(text).map(|i| (y, display_width(&row[..i])))
+                }).unwrap();
+                for col in x..x + display_width(text) {
+                    assert_eq!(buf[(col, y)].fg == app.theme.error.to_ratatui(), is_error);
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_narrow_bordered_embed_keeps_the_wrapped_diagnostic_text() {
+        let note = "top\n\n![[frag]]\n";
+        let placeholder = "> **Missing embed** `![[missing]]` — no note called \"missing\"\n";
+        let (dir, mut app) = composition(note, "![[missing]]\n");
+        let (authored_dir, mut authored) = composition(note, placeholder);
+        for preview in [&mut app, &mut authored] {
+            preview.config.layout.measure = 8;
+            preview.config.transclude.border = true;
+            preview.embed_mode = crate::transclude::Mode::Rec;
+        }
+
+        // At measure 8 the body uses its minimum wrap width of 8, even
+        // though the frame clips some cells. Match ordinary Markdown exactly.
+        let generated = render_to(&app, 40, 24);
+        let authored = render_to(&authored, 40, 24);
+        assert_eq!(rows(&generated), rows(&authored));
+        for (error, prose) in generated.content.iter().zip(&authored.content) {
+            assert_eq!((error.bg, error.modifier), (prose.bg, prose.modifier));
+        }
+
+        // With room for the border and the same 8 body cells, the full
+        // diagnostic fits across its wrapped rows.
+        app.config.layout.measure = 12;
+        let buf = render_to(&app, 40, 24);
+        let rows = rows(&buf);
+        let text: String = rows.iter()
+            .filter_map(|row| row.split_once("│ ").map(|(_, body)| body))
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace() && *c != '│')
+            .collect();
+        assert_eq!(text, "▎Missingembed![[missing]]—nonotecalled\"missing\"", "{rows:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(authored_dir).unwrap();
+    }
+
+    #[test]
+    fn a_generated_nested_embed_error_keeps_its_bold_label() {
+        let (dir, mut app) = composition("top\n\n![[frag]]\n", "![[missing]]\n");
+        app.config.transclude.border = true;
+        app.embed_mode = crate::transclude::Mode::Rec;
+        app.theme.bold_attr = true;
+        let buf = render_to(&app, 80, 24);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let label = "Missing embed";
+        let y = (0..24).find(|&y| row_text(&buf, y).contains(label)).unwrap();
+        let row = row_text(&buf, y);
+        let x = display_width(&row[..row.find(label).unwrap()]);
+        for col in x..x + display_width(label) {
+            assert_eq!(buf[(col, y)].fg, app.theme.error.to_ratatui());
+            assert!(buf[(col, y)].modifier.contains(Modifier::BOLD), "cell {col} of {label:?}");
+        }
+    }
+
+    #[test]
+    fn reloading_without_a_config_uses_the_status_error_color() {
+        let mut app = app_with("top\n");
+        app.run_command("reload");
+        let buf = render_to(&app, 80, 24);
+        let row = row_text(&buf, 23);
+        let x = display_width(&row[..row.find("no config file to reload").unwrap()]);
+        // The truecolor status bar uses ANSI red for errors.
+        assert_eq!(buf[(x, 23)].fg, ratatui::style::Color::Red);
     }
 
     /// A scratch vault with a 400×400 PNG header, and an app editing a note

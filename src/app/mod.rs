@@ -1228,7 +1228,7 @@ impl App {
         let candidate = match &self.watcher {
             Some(w) => w.reload(),
             None => {
-                self.notify("no config file to reload", FlashKind::Info);
+                self.notify("no config file to reload", FlashKind::Error);
                 return;
             }
         };

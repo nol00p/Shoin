@@ -563,14 +563,14 @@ fn reading_rows(app: &App) -> Option<(usize, usize)> {
 }
 
 /// The row index the cache keeps from the frame, the focused pane's, is the
-/// one a fresh cache builds at the same measure: a sync that keeps it
+/// one a fresh cache builds at the same measure and preview size: a sync that keeps it
 /// (`IndexKey`) never misses a change to what it is built from.
 fn index_invariant(app: &App) -> Result<(), String> {
     let mut cache = app.cache.borrow_mut();
     let measure = cache.measure();
     cache.sync(app, measure);
     let mut fresh = crate::render::cache::RenderCache::default();
-    fresh.sync(app, measure);
+    fresh.sync_doc(app, &app.docs[app.current()], app.focus_pane, measure, cache.preview_size());
     for line in 0..app.buffer.line_count() {
         let kept = (cache.line_span(line), cache.is_concealed(line));
         let built = (fresh.line_span(line), fresh.is_concealed(line));

@@ -198,6 +198,7 @@ fn markdown_verbs_are_refused_in_tex() {
         app.flash = None;
         app.run_command(cmd);
         assert!(flash(&app).contains("not available in .tex files"), "{cmd}: {:?}", flash(&app));
+        assert!(matches!(app.flash.as_ref().map(|f| &f.kind), Some(crate::app::FlashKind::Error)));
     }
     assert!(!d.0.join("p.html").exists() && !d.0.join("p.md").exists(), "nothing exported");
     // Insert-mode Tab on the item is a Tab, not a list shift.
