@@ -41,6 +41,21 @@ impl App {
         true
     }
 
+    /// Keep `top` as the focused pane's drawn row, or none: where a scroll
+    /// (`Ctrl-e`, `Ctrl-y`, the wheel) left a Normal-mode cursor. Read-only
+    /// mode keeps its own view and is left alone.
+    pub(super) fn keep_drawn_row(&mut self, top: Option<frame::ReadingTop>) {
+        if self.view {
+            return;
+        }
+        match top {
+            Some(top) => {
+                self.reading.insert(self.focus_pane, top);
+            }
+            None => self.forget_reading(),
+        }
+    }
+
     /// `H`, `M` or `L` when the screen row it names is a drawn block's
     /// ([`frame::drawn_screen_row`]). False otherwise: the motion is then
     /// resolved to a line as before.

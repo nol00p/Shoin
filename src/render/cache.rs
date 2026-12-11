@@ -927,7 +927,6 @@ impl RenderCache {
     }
 
     /// The lines that take no rows in the current row index.
-    #[cfg(test)]
     pub fn hidden(&self) -> &Hidden {
         &self.hidden
     }
