@@ -1677,8 +1677,10 @@ impl App {
             }
             Action::Move(m) => {
                 self.remember_find(m);
-                let m = self.resolve_screen_motion(m);
-                self.move_by(m, count);
+                if !self.move_drawn_screen(m) {
+                    let m = self.resolve_screen_motion(m);
+                    self.move_by(m, count);
+                }
             }
             Action::Operator { op, target } => {
                 if let Target::Motion(m) = target {

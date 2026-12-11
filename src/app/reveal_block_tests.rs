@@ -560,3 +560,74 @@ fn an_unfocused_pane_keeps_its_drawn_row() {
     assert_ne!(half(moved.x), half(caret.x), "focus moved to the other pane");
     assert_eq!(shown(&after, half(caret.x)), pane, "{}", after.join("\n"));
 }
+
+fn ctrl(app: &mut App, c: char) {
+    app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    app.sync_after_input();
+}
+
+#[test]
+fn word_and_line_motions_treat_a_drawn_row_as_one_position() {
+    let mut app = app(&tall(30));
+    feed(&mut app, "7j");
+    let caret = on(&mut app, "v05");
+    let at = app.buffer.cursor;
+    for keys in ["$", "0", "^", "l", "h", "3l", "fw"] {
+        feed(&mut app, keys);
+        assert_eq!(app.buffer.cursor, at, "{keys}");
+        assert_eq!(on(&mut app, "v05"), caret, "{keys}");
+    }
+    feed(&mut app, "w");
+    on(&mut app, "v06");
+    feed(&mut app, "b");
+    on(&mut app, "v05");
+    feed(&mut app, "e");
+    on(&mut app, "v06");
+    feed(&mut app, "3W");
+    on(&mut app, "v09");
+    feed(&mut app, "2B");
+    on(&mut app, "v07");
+    // Off the end of the block, onto the lines after it.
+    feed(&mut app, "G");
+    feed(&mut app, "30k");
+    on(&mut app, "v29");
+    feed(&mut app, "w");
+    on(&mut app, "tail 0");
+}
+
+#[test]
+fn page_motions_and_screen_lines_land_on_drawn_rows() {
+    let mut app = app(&tall(30));
+    let top = on(&mut app, "Top").y;
+    let height = app.viewport_height();
+    feed(&mut app, "7j");
+    on(&mut app, "v05");
+    ctrl(&mut app, 'd');
+    on(&mut app, &format!("v{:02}", 5 + height / 2));
+    ctrl(&mut app, 'u');
+    on(&mut app, "v05");
+    ctrl(&mut app, 'f');
+    on(&mut app, &format!("v{:02}", 5 + height));
+    ctrl(&mut app, 'b');
+    on(&mut app, "v05");
+
+    feed(&mut app, "22j");
+    on(&mut app, "v27");
+    let (_, rows) = draw(&mut app);
+    let first = rows[usize::from(top)].trim().to_string();
+    let last = rows[usize::from(top) + height - 1].trim().to_string();
+    let middle = rows[usize::from(top) + (height - 1) / 2].trim().to_string();
+    for (keys, want, y) in [("H", &first, top), ("L", &last, top + height as u16 - 1), ("M", &middle, top + (height as u16 - 1) / 2)] {
+        feed(&mut app, keys);
+        let (caret, rows) = draw(&mut app);
+        assert_eq!(caret.y, y, "{keys}");
+        assert_eq!(rows[usize::from(y)].trim(), want, "{keys}");
+        assert!(want.contains('v'), "{keys}: a matrix row, {want}");
+    }
+
+    // `{` from inside the block goes to the blank line above it.
+    feed(&mut app, "{");
+    assert_eq!(app.buffer.cursor.line, 1);
+    feed(&mut app, "}");
+    assert!(app.buffer.cursor.line > 1);
+}

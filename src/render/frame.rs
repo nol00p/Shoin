@@ -1878,10 +1878,10 @@ fn drawn_top(cache: &RenderCache, row: usize, tab: usize) -> Option<ReadingTop> 
     Some(top)
 }
 
-/// `j`, `k`, `gg` and `G` in Normal mode when they start on, pass through
-/// or end on a drawn block's rows (laid-out math, a Mermaid diagram, an
-/// expanded embed): each drawn row counts as a line, the other lines once
-/// each, spacing not at all. The cursor goes to the row's source line
+/// `j`, `k`, `gg`, `G` and the page motions in Normal mode when they start
+/// on, pass through or end on a drawn block's rows (laid-out math, a
+/// Mermaid diagram, an expanded embed): each drawn row counts as a line,
+/// the other lines once each, spacing not at all. The cursor goes to the row's source line
 /// ([`RenderCache::drawn_source_line`]) and the [`ReadingTop`] returned
 /// keeps the row itself. `None` when no drawn row is touched, so the motion
 /// is made as on the source.
@@ -1890,8 +1890,8 @@ pub(crate) fn drawn_motion(
 ) -> Option<(Cursor, Option<ReadingTop>)> {
     use crate::text::motion::Motion;
     let down = match motion {
-        Motion::Down | Motion::BufferEnd => true,
-        Motion::Up | Motion::BufferStart => false,
+        Motion::Down | Motion::BufferEnd | Motion::HalfPageDown | Motion::PageDown => true,
+        Motion::Up | Motion::BufferStart | Motion::HalfPageUp | Motion::PageUp => false,
         _ => return None,
     };
     let rect = focused_rect(app, area)?;
@@ -1899,6 +1899,16 @@ pub(crate) fn drawn_motion(
         return None;
     }
     let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    // `Ctrl-d` `Ctrl-u` step half a page of these lines, `Ctrl-f` `Ctrl-b`
+    // a page, as they step source lines elsewhere.
+    let height = usize::from(lay.height).max(1);
+    let (motion, count) = match motion {
+        Motion::HalfPageDown => (Motion::Down, (height / 2).max(1)),
+        Motion::HalfPageUp => (Motion::Up, (height / 2).max(1)),
+        Motion::PageDown => (Motion::Down, height),
+        Motion::PageUp => (Motion::Up, height),
+        other => (other, count),
+    };
     let mut cache = app.cache.borrow_mut();
     cache.sync(app, lay.measure);
     let cursor = app.buffer.cursor;
@@ -1946,6 +1956,40 @@ pub(crate) fn drawn_motion(
     let target = crate::text::motion::resolve(&app.buffer, motion, distance, 1, false, tab)
         .map_or(cursor, |resolved| resolved.target);
     Some((target, None))
+}
+
+/// `H`, `M` or `L` when the screen row they name is a drawn block's: the
+/// cursor goes onto that row, as `j` and `k` would put it there. `None` for
+/// a row of text, where the line motion is made as before.
+pub(crate) fn drawn_screen_row(
+    app: &App, area: Rect, motion: crate::text::motion::Motion,
+) -> Option<(Cursor, ReadingTop)> {
+    use crate::text::motion::Motion;
+    let cfg = &app.config;
+    let rect = focused_rect(app, area)?;
+    let lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
+    let mut cache = app.cache.borrow_mut();
+    cache.sync(app, lay.measure);
+    let (cursor_row, _) = cache.locate(app.buffer.cursor.line, app.buffer.cursor.col);
+    let top = scroll_offset(
+        view_row(app, &cache, app.buffer.cursor, cursor_row, app.reading_top(app.focus_pane)),
+        scroll_end(app, app.buffer.last_line(), &cache),
+        &lay,
+        &cfg.layout,
+        cfg.editor.scroll_off,
+        app.scroll_hint(),
+        app.view,
+    );
+    let last = (top + usize::from(lay.height)).min(cache.total_rows()).checked_sub(1)?;
+    let off = (cfg.editor.scroll_off as usize).min(last.saturating_sub(top) / 2);
+    let row = match motion {
+        Motion::ScreenTop => top + off,
+        Motion::ScreenMiddle => (top + last) / 2,
+        Motion::ScreenBottom => last - off,
+        _ => return None,
+    };
+    let top = drawn_top(&cache, row, cfg.editor.tab_width)?;
+    Some((top.cursor, top))
 }
 
 /// Resolve an unparked cursor on a drawn block to the source of the row

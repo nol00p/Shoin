@@ -5,15 +5,29 @@
 use super::*;
 
 impl App {
-    /// `j`, `k`, `gg` or `G` over drawn rows ([`frame::drawn_motion`]),
-    /// keeping the row reached as the pane's [`frame::ReadingTop`]. False
-    /// when the motion touches no drawn row, or the cursor's line shows its
-    /// source: the motion is then made as on the text.
+    /// `j`, `k`, `gg`, `G` or a page motion over drawn rows
+    /// ([`frame::drawn_motion`]), keeping the row reached as the pane's
+    /// [`frame::ReadingTop`]. On a drawn row, `w`/`e` step to the next row
+    /// or line and `b` to the one before, and `h`, `l`, `0`, `^`, `$`, `f`
+    /// stay. False when the motion touches no drawn row, or the cursor's
+    /// line shows its source: the motion is then made as on the text.
     pub(super) fn move_drawn_block(&mut self, motion: Motion, count: usize) -> bool {
         if self.view || !self.cursor_line_rendered() {
             return false;
         }
         let area = Rect::new(0, 0, self.term_size.0, self.term_size.1);
+        // A drawn row is one position: a word motion goes on to the next
+        // row or line, and a motion within the line has nowhere to go
+        // that would not be through hidden source.
+        let within = matches!(motion, Motion::WordForward { .. } | Motion::WordEnd { .. } | Motion::WordBack { .. }
+            | Motion::Left | Motion::Right | Motion::LineStart | Motion::LineFirstNonBlank | Motion::LineEnd
+            | Motion::FindChar { .. });
+        let motion = match motion {
+            _ if !within || frame::drawn_edit_line(self, area).is_none() => motion,
+            Motion::WordForward { .. } | Motion::WordEnd { .. } => Motion::Down,
+            Motion::WordBack { .. } => Motion::Up,
+            _ => return true,
+        };
         let Some((cursor, top)) = frame::drawn_motion(self, area, motion, count) else {
             return false;
         };
@@ -24,6 +38,25 @@ impl App {
         } else {
             self.rest_after_move(motion);
         }
+        true
+    }
+
+    /// `H`, `M` or `L` when the screen row it names is a drawn block's
+    /// ([`frame::drawn_screen_row`]). False otherwise: the motion is then
+    /// resolved to a line as before.
+    pub(super) fn move_drawn_screen(&mut self, motion: Motion) -> bool {
+        if self.view || !matches!(motion, Motion::ScreenTop | Motion::ScreenMiddle | Motion::ScreenBottom)
+            || !self.cursor_line_rendered()
+        {
+            return false;
+        }
+        let area = Rect::new(0, 0, self.term_size.0, self.term_size.1);
+        let Some((cursor, top)) = frame::drawn_screen_row(self, area, motion) else {
+            return false;
+        };
+        self.buffer.cursor = cursor;
+        self.forget_reading();
+        self.reading.insert(self.focus_pane, top);
         true
     }
 
