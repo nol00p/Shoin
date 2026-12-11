@@ -54,27 +54,32 @@ impl App {
         let Some(span) = spans.iter().rfind(|s| s.outer.start <= start && end <= s.outer.end) else {
             return self.wrap_inline(marker, start, end);
         };
-        let has = match span.kind {
+        let has = |kind| match kind {
             Inline::Italic => italic,
             Inline::Bold => !italic,
             _ => true,
         };
+        // Coextensive wrappers contribute both styles to the same word.
+        // Toggle a style at the wrapper that supplies it.
+        let mut target = span;
+        while !has(target.kind) {
+            let Some(parent) = spans.iter().find(|s| s.inner == target.outer) else { break };
+            target = parent;
+        }
+        let span = if has(target.kind) { target } else { span };
         // Whichever part of the span the range covers, the toggle is about
         // the span: it changes the span's own delimiter runs, star or
         // underscore, by the marker's length.
         let n = marker.len();
         let (s, e) = (span.inner.start, span.inner.end);
         let at = start.clamp(s, e);
-        if has {
+        if has(span.kind) {
             // One from `***x***` leaves `**x**`; all of `_x_` leaves `x`.
             self.buffer.delete_chars(e, e + n);
             self.buffer.delete_chars(s - n, s);
             self.buffer.cursor = self.idx_to_cursor(at - n);
         } else {
-            // Lengthen the runs: `**x**` becomes `***x***`. A marker written
-            // INSIDE the span (`**_x_**`) would show literally, since the
-            // renderer styles no span within another; a run of three is the
-            // one bold-and-italic it draws.
+            // Lengthen the existing runs: `**x**` becomes `***x***`.
             let delim = self.buffer.rope.char(span.outer.start).to_string().repeat(n);
             let (at_e, at_s) = (self.idx_to_cursor(e), self.idx_to_cursor(s));
             self.buffer.insert_str(at_e, &delim);
@@ -86,12 +91,9 @@ impl App {
     /// The emphasis spans the renderer styles on the line `[start, end)` sits
     /// on, as char indexes into the rope.
     ///
-    /// The renderer styles the top-level spans of a line, a link's text, and
-    /// the links in emphasis (`inline::scan_styled` then `to_styled`):
-    /// `_word_` inside `**…**` or `==…==` shows its underscores, so it is not
-    /// emphasis here either, while `[_word_](u)` and `**[_word_](u)**` are. `None` where
-    /// it styles nothing (`allows_inline`, with the same `[markdown] tables`
-    /// override as `render::cache::build`) or the range crosses a line.
+    /// Includes the nested wrappers and link labels from `inline::scan_styled`.
+    /// `None` when the range crosses a line or the renderer applies no inline
+    /// styling to the block.
     fn emphasis_spans(&mut self, start: usize, end: usize) -> Option<Vec<EmphasisSpan>> {
         self.refresh_blocks();
         let rope = &self.buffer.rope;

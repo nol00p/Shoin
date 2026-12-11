@@ -277,6 +277,11 @@ fn counted_word_delete_crosses_only_after_the_final_step() {
 }
 
 #[test]
+fn same_math_style_put_stays_outside_the_atom() {
+    check(&[(r"a $\alpha$ b", 3, "ylp", r"a $\alpha$$\alpha$ b")]);
+}
+
+#[test]
 fn counted_change_word_keeps_starting_style() {
     check(&[("**one** two three", 2, "c2wZ\u{1b}", "**Z** three")]);
 }
@@ -314,7 +319,14 @@ fn yank_includes_final_selected_newline() {
 
 #[test]
 fn rendered_substitute_keeps_nested_style() {
-    check(&[("**_x_**", 3, "sZ\u{1b}", "**_Z_**")]);
+    let mut app = rendered("**_x_**", 0, 0);
+    feed(&mut app, "0");
+    assert_eq!(app.buffer.cursor.col, 3);
+    feed(&mut app, "sZ\u{1b}");
+    assert_eq!(text(&app), "**_Z_**");
+    assert_eq!(app.buffer.cursor.col, 3);
+    feed(&mut app, "u");
+    assert_eq!(text(&app), "**_x_**");
 }
 
 #[test]

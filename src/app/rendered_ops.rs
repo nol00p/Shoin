@@ -425,10 +425,16 @@ impl App {
         if !self.operators_see_rendered() {
             return None;
         }
-        let marks = self.line_markers(cur.line)?;
+        let mut marks = self.line_markers(cur.line)?;
         let chars: Vec<char> = self.buffer.line_text(cur.line).chars().collect();
         let col = if let Some(atom) = marks.atoms.iter().find(|r| r.contains(&cur.col)) {
-            let outer = marks.spans.iter().find(|s| s.inner == *atom).map_or(atom, |s| &s.outer);
+            let outer = if let Some(i) = marks.spans.iter().position(|s| s.inner == *atom) {
+                // A put by an atom always stays outside its wrapper, even
+                // when the register uses the same math delimiters.
+                marks.spans.remove(i).outer
+            } else {
+                atom.clone()
+            };
             if after { outer.end } else { outer.start }
         } else {
             cur.col.saturating_add(usize::from(after)).min(chars.len())

@@ -4753,11 +4753,8 @@ fn toggled(keys: &str, before: &str) -> String {
     text(&app)
 }
 
-/// The renderer styles only the OUTER span of a line, and inside a link's
-/// text one level more: `_word_` inside `**…**` shows its underscores, so
-/// it is bold text, not italic. The toggles follow that: they strip the
-/// outer span when it has the emphasis, and otherwise lengthen its runs
-/// to three, the one bold-and-italic the renderer draws.
+/// Toggle the requested style on the wrapper that supplies it. With only
+/// one existing style, the other lengthens the delimiter runs to three.
 #[test]
 fn gi_and_gb_act_on_the_span_the_renderer_styles() {
     let cases = [
@@ -4765,8 +4762,7 @@ fn gi_and_gb_act_on_the_span_the_renderer_styles() {
         ("gi", "_**word**_\n", "**word**\n"),
         ("gi", "*__word__*\n", "__word__\n"),
         ("gb", "__*word*__\n", "*word*\n"),
-        // Not italic, as drawn: italic is added to the bold span.
-        ("gi", "**_word_**\n", "***_word_***\n"),
+        ("gi", "**_word_**\n", "**word**\n"),
         ("gi", "**word**\n", "***word***\n"),
         ("gi", "__word__\n", "___word___\n"),
         ("gb", "_word_\n", "___word___\n"),
