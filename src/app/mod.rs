@@ -1593,11 +1593,62 @@ impl App {
             return;
         }
         let area = Rect { x: 0, y: 0, width: self.term_size.0, height: self.term_size.1 };
-        let Some((top, cursor)) = frame::scrolled_view(self, area, delta) else { return };
+        let Some((mut top, cursor, at)) = frame::scrolled_view(self, area, delta) else { return };
+        self.buffer.cursor = cursor;
+        // The cursor's move can draw the lines it left and reached another
+        // way: a line's markers shown, a display block's source in place of
+        // its layout. The rows the view and the cursor were chosen in are
+        // then not the next frame's, which would scroll back to the cursor
+        // (#212). So both are settled again in the rows the next frame
+        // draws, the top kept on the same text, until the cursor stays.
+        // Each pass only moves the cursor into the window, so this ends at
+        // once but for a block the cursor reveals, and a pass more for it.
+        //
+        // A block or an embed taller than the window, in the cursor's way,
+        // has no place for it: drawn as its source with the cursor on its
+        // line, it leaves the cursor outside the window and the cursor is
+        // carried past it, where it is drawn whole again and the cursor
+        // carried back onto it. The cursor then rests on the place it goes
+        // between that is furthest the way the wheel turned (below the
+        // block going down, on its line going up), and the view gives way
+        // to show it, as the frame would: past the window the scroll asked
+        // for, so the view still moves at least that far.
+        let mut seen = vec![cursor];
+        let mut settled = false;
+        for _ in 0..4 {
+            self.active = self.active_set(self.anchor);
+            let Some((t, c)) = frame::settled_view(self, area, &at) else {
+                settled = true;
+                break;
+            };
+            top = t;
+            if c == self.buffer.cursor {
+                settled = true;
+                break;
+            }
+            if let Some(i) = seen.iter().position(|&s| s == c) {
+                let place = |s: &&Cursor| (s.line, s.col);
+                let rest = match delta > 0 {
+                    true => seen[i..].iter().max_by_key(place),
+                    false => seen[i..].iter().min_by_key(place),
+                };
+                let rest = rest.copied();
+                self.buffer.cursor = rest.unwrap_or(c);
+                break;
+            }
+            seen.push(c);
+            self.buffer.cursor = c;
+        }
+        if !settled {
+            self.active = self.active_set(self.anchor);
+            top = frame::view_showing_cursor(self, area, top).unwrap_or(top);
+        }
         if let Some(pane) = self.focused_pane() {
             pane.scroll.set(top);
         }
-        self.buffer.cursor = cursor;
+        // The top is set in the rows the next frame draws: the place the
+        // last frame's top was kept by must not move it back.
+        self.scroll_anchors.borrow_mut().remove(&self.focus_pane);
     }
 
     /// `zt` `zz` `zb`: scroll the focused pane so the cursor's line is at
@@ -2335,3 +2386,6 @@ mod tex_math_tests;
 
 #[cfg(test)]
 mod perf;
+
+#[cfg(test)]
+mod scroll_tests;
