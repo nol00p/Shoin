@@ -452,3 +452,32 @@ fn the_cursor_on_a_drawn_block_line_draws_and_moves() {
         assert!(caret.is_some(), "line {line}");
     }
 }
+
+/// A key and a frame on a 200 KB line drawn rendered under the cursor: the
+/// motions read the line's conceal map, not the whole document's.
+///
+/// ```sh
+/// cargo test --release -- --ignored perf_rendered_long_line --nocapture
+/// ```
+#[test]
+#[ignore]
+fn perf_rendered_long_line() {
+    use std::time::{Duration, Instant};
+    let unit = "word and **bold** [l](u) ";
+    let mut app = app_rendered(&format!("first\n{}\nlast\n", unit.repeat(200_000 / unit.len())));
+    feed(&mut app, "j");
+    let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+    term.draw(|f| crate::render::frame::render(f, &app)).unwrap();
+    let mut worst = Duration::ZERO;
+    for keys in ["l", "w", "e", "b", "h", "5l", "$", "0", "x", "u"] {
+        let t = Instant::now();
+        feed(&mut app, keys);
+        term.draw(|f| crate::render::frame::render(f, &app)).unwrap();
+        let took = t.elapsed();
+        eprintln!("perf_rendered_long_line: {keys:>3} {took:?}");
+        worst = worst.max(took);
+    }
+    if !cfg!(debug_assertions) {
+        assert!(worst < Duration::from_millis(50), "worst {worst:?}");
+    }
+}

@@ -103,7 +103,8 @@ fn perf_mermaid_fences() {
     let fence = format!("```mermaid\nflowchart TD\n{}```\n\n", "  Alpha --> Beta[\"a longer label\"]\n".repeat(40));
     let doc = format!("{}{}", "prose line\n".repeat(200), fence.repeat(500));
     let time = |renderer: Option<&str>| {
-        let mut config = crate::config::Config::default();
+        // The cursor's line raw: each move changes the active set.
+        let mut config = crate::test_support::legacy_config();
         config.layout.conceal = true;
         config.markdown.mermaid_renderer = renderer.map(Into::into);
         let mut app = crate::test_support::app_with_config(&doc, config);

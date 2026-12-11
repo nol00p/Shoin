@@ -77,9 +77,16 @@ impl Rests {
         self.drawn_at(col) == Some(col)
     }
 
-    /// The columns the cursor may rest on, in order.
-    fn cols(&self) -> Vec<usize> {
-        (0..self.len).filter(|&c| self.rests_on(c)).collect()
+    /// The `n`th column past `col` the cursor may rest on, or the last there
+    /// is; `None` when there is none past it. Stepped from `col`, not listed:
+    /// a line can be a 200 KB paragraph.
+    fn after(&self, col: usize, n: usize) -> Option<usize> {
+        (col + 1..self.len).filter(|&c| self.rests_on(c)).take(n).last()
+    }
+
+    /// The same, before `col`.
+    fn before(&self, col: usize, n: usize) -> Option<usize> {
+        (0..col.min(self.len)).rev().filter(|&c| self.rests_on(c)).take(n).last()
     }
 }
 
@@ -194,13 +201,6 @@ impl App {
         }
     }
 
-    /// The columns of `line` the cursor may rest on, in order, while Normal
-    /// mode renders it; `None` when it is shown raw or has nowhere to rest,
-    /// and every column will do.
-    fn rest_cols(&self, line: usize) -> Option<Vec<usize>> {
-        Some(self.rests(line)?.cols())
-    }
-
     /// Where the cursor may rest on `line` while Normal mode renders it:
     /// `None` when it is shown raw, or has nowhere to rest.
     fn rests(&self, line: usize) -> Option<Rests> {
@@ -227,13 +227,10 @@ impl App {
             // Inside math drawn in its place: on the math.
             Some(col) => col,
             None => {
-                let cols = rests.cols();
-                let i = cols.partition_point(|&c| c < at.col);
-                let after = cols.get(i).copied();
-                let before = i.checked_sub(1).map(|i| cols[i]);
+                let (after, before) = (|| rests.after(at.col, 1), || rests.before(at.col, 1));
                 let Some(col) = (match toward {
-                    Toward::Forward => after.or(before),
-                    Toward::Back => before.or(after),
+                    Toward::Forward => after().or_else(before),
+                    Toward::Back => before().or_else(after),
                 }) else {
                     return;
                 };
@@ -265,25 +262,16 @@ impl App {
         match m {
             Motion::Left | Motion::Right => {
                 let at = self.buffer.cursor;
-                let Some(cols) = self.rest_cols(at.line) else { return false };
-                let i = cols.partition_point(|&c| c < at.col);
-                let col = if m == Motion::Left {
-                    // The rest before the cursor, `count` back, as far as the first.
-                    match i.checked_sub(count.min(i)) {
-                        Some(j) if j < i => cols[j],
-                        _ => return true,
-                    }
-                } else {
-                    // On a rest, the next one is past it; off one, `i` is
-                    // already the next.
-                    let on = cols.get(i) == Some(&at.col);
-                    let from = if on { i + 1 } else { i };
-                    if from >= cols.len() {
-                        return true;
-                    }
-                    cols[(from + count - 1).min(cols.len() - 1)]
+                let Some(rests) = self.rests(at.line) else { return false };
+                // `count` drawn characters on, as far as the line goes; at
+                // its end, nowhere, as `l` there.
+                let to = match m {
+                    Motion::Left => rests.before(at.col, count),
+                    _ => rests.after(at.col, count),
                 };
-                self.buffer.cursor.set_col(col);
+                if let Some(col) = to {
+                    self.buffer.cursor.set_col(col);
+                }
                 true
             }
             Motion::WordForward { .. } | Motion::WordBack { .. } | Motion::WordEnd { .. } => {
