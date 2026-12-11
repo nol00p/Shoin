@@ -685,3 +685,29 @@ fn perf_drawn_rows_large_doc() {
     let limit = Duration::from_millis(10);
     assert!(j < limit && k < limit, "j {j:?}, k {k:?} at 100,000 lines");
 }
+
+#[test]
+fn ctrl_e_and_ctrl_y_scroll_under_a_cursor_on_a_drawn_row() {
+    let mut app = app(&tall(30));
+    let top = usize::from(on(&mut app, "Top").y);
+    feed(&mut app, "22j");
+    let caret = on(&mut app, "v20");
+    let first = |app: &mut App| draw(app).1[top].trim().to_string();
+    let was = first(&mut app);
+    ctrl(&mut app, 'e');
+    // The page moved a row up under the cursor, which stayed on its row.
+    assert_eq!(on(&mut app, "v20").y, caret.y - 1);
+    assert_ne!(first(&mut app), was);
+    ctrl(&mut app, 'y');
+    assert_eq!(on(&mut app, "v20"), caret);
+    assert_eq!(first(&mut app), was);
+    // Scrolled until the row would leave the top, the cursor goes down a
+    // drawn row at a time.
+    for _ in 0..usize::from(caret.y) {
+        ctrl(&mut app, 'e');
+    }
+    let (at, rows) = draw(&mut app);
+    assert_eq!(usize::from(at.y), top, "{}", rows.join("\n"));
+    assert!(rows[top].contains('v'), "{}", rows.join("\n"));
+    assert!(app.buffer.cursor.line > 24, "on a later row's line");
+}
