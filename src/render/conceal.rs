@@ -1,14 +1,15 @@
 //! Concealment — the Obsidian live-preview model.
 //!
-//! THE INVARIANT: the active line is rendered 1:1 with its source; every other
-//! line may conceal markup.
+//! THE INVARIANT: the active lines (the cursor's in Insert mode, a Visual
+//! selection's) are rendered 1:1 with their source; every other line may
+//! conceal markup, the cursor's in Normal mode included (`layout.reveal`).
 //!
-//! Because the cursor only ever sits on a 1:1 line, this mapping is needed for
-//! non-active lines only, and only for read-only concerns. The one direction
-//! anything asks for today is SCREEN -> SOURCE (`source_col`), for mouse
-//! click-to-position. Frame overlays (search
-//! matches, the selection, focus dim) are applied in SOURCE coordinates before
-//! `render` remaps them, so they need no mapping of their own.
+//! Both directions of the mapping are asked for: SCREEN -> SOURCE
+//! (`source_col`) for mouse click-to-position, and SOURCE -> SCREEN
+//! (`display_index`) for the caret on a concealed line, which only ever rests
+//! where `drawn_at` says. Frame overlays (search matches, the selection,
+//! focus dim) are applied in SOURCE coordinates before `render` remaps them,
+//! so they need no mapping of their own.
 
 use std::ops::Range;
 
@@ -89,8 +90,8 @@ pub struct ConcealCtx<'a> {
     pub tab_width: usize,
 }
 
-/// Built per visible, NON-ACTIVE line. Active lines have no map at all —
-/// `screen_col` is the identity for them.
+/// Built per line; drawn for every line not in the active set. On an active
+/// line the source is drawn as it is and the map is not used.
 #[derive(Clone, Default)]
 pub struct ConcealMap {
     /// Sorted by start, non-overlapping. Enforced by `build`, asserted in tests.
@@ -101,10 +102,11 @@ pub struct ConcealMap {
 
 /// The set of lines rendered raw this frame.
 ///
-/// Normal/Insert/Command/Search -> the cursor's line.
-/// Visual/VisualLine            -> every line the selection touches, so you
-///                                 always see the exact source you are about to
-///                                 operate on.
+/// Insert (and every mode with `layout.reveal = "cursor"`) -> the cursor's line.
+/// Visual/VisualLine -> every line the selection touches, so you always see
+///                      the exact source you are about to operate on.
+/// Normal with `layout.reveal = "insert"` -> none, but a line a search hit in
+///                      hidden text revealed (`App::active_set` decides).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ActiveSet {
     pub start: usize,
@@ -287,10 +289,37 @@ impl ConcealMap {
     /// after them (`- `, `> `, `## `, indent guides): the first place the
     /// cursor rests on a line that has them. `None` for a line that opens
     /// with no block marker.
+    ///
+    /// Reads the line only as far as its body: no copy of a long paragraph.
     pub fn body_start(&self, source: &str) -> Option<usize> {
-        let chars: Vec<char> = source.chars().collect();
-        let end = self.leading_run(&chars).last()?.range().end;
-        Some(chars[end..].iter().position(|c| !c.is_whitespace()).map_or(chars.len(), |n| end + n))
+        // `leading_run` without its `&[char]`: the same block ops, each
+        // after nothing but blanks.
+        let mut chars = source.chars();
+        let (mut src, mut opened) = (0usize, false);
+        for (op, origin) in self.ops.iter().zip(&self.origins) {
+            let r = op.range();
+            if *origin != Origin::Block {
+                break;
+            }
+            while src < r.start {
+                match chars.next() {
+                    Some(c) if c.is_whitespace() => src += 1,
+                    // Text before this op: the body starts there.
+                    _ => return opened.then_some(src),
+                }
+            }
+            chars.by_ref().take(r.end.saturating_sub(src)).for_each(drop);
+            src = r.end;
+            opened = true;
+        }
+        opened.then(|| src + chars.take_while(|c| c.is_whitespace()).count())
+    }
+
+    /// Whether source column `col` is drawn as itself: no op hides it or
+    /// draws something else in its place.
+    pub fn shows(&self, col: usize) -> bool {
+        let i = self.ops.partition_point(|op| op.range().end <= col);
+        self.ops.get(i).is_none_or(|op| op.range().start > col)
     }
 
     /// The index in the drawn (concealed) text of the character source column
@@ -1294,6 +1323,30 @@ mod tests {
             },
         }];
         map_in(line, carry).render(line, &styled).0
+    }
+
+    /// `body_start` reads no further than the body, and agrees with
+    /// `leading_run` over the whole line.
+    #[test]
+    fn body_start_is_past_the_block_markers() {
+        let slow = |line: &str| {
+            let m = map(line);
+            let chars: Vec<char> = line.chars().collect();
+            let end = m.leading_run(&chars).last()?.range().end;
+            Some(chars[end..].iter().position(|c| !c.is_whitespace()).map_or(chars.len(), |n| end + n))
+        };
+        for line in ["## Title", "- item", "  - deep", "> quote", "> - [ ] task", "- ", "#", "plain", "", "  text", "1. one", "-   wide"] {
+            assert_eq!(map(line).body_start(line), slow(line), "{line:?}");
+        }
+        assert_eq!(map("## Title").body_start("## Title"), Some(3));
+        assert_eq!(map("plain").body_start("plain"), None);
+    }
+
+    #[test]
+    fn shows_is_the_source_drawn_as_itself() {
+        let m = map("a **b** $x$");
+        let shown: Vec<bool> = (0..11).map(|c| m.shows(c)).collect();
+        assert_eq!(shown, [true, true, false, false, true, false, false, true, false, true, false], "the x of `$x$` is drawn as itself");
     }
 
     #[test]

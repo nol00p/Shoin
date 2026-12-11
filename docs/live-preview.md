@@ -20,8 +20,8 @@ what the file will become, and always type into exactly what is in it.
 In Normal mode the cursor moves over the text as you see it. `h` and `l`
 step over hidden markers, `w`, `b` and `e` skip a word that is all markers
 or a link's address, and `0` and `$` land on the first and last character
-drawn, past a heading's `#`s, a bullet or a quote bar. Inline math is one
-place to stand on. `i`, `a`, `o` and the other Insert keys show the line's
+drawn, past a heading's `#`s, a bullet or a quote bar. `f`, `t` and their
+repeats find the characters drawn. Inline math is one place to stand on. `i`, `a`, `o` and the other Insert keys show the line's
 source. `gf` and `gx` follow a link from its text.
 
 Laid-out math, Mermaid diagrams, tables and expanded embeds stay drawn
@@ -63,7 +63,13 @@ configured local renderer. See [Mermaid](mermaid.md) for setup and examples.
 - In Visual mode the whole selection renders raw, so you never operate on
   markers you can't see. So does the line `:s///c` asks about.
 - A search that lands in hidden text, such as a link's address or a `**`,
-  shows that line's source until the cursor leaves the line.
+  shows that line's source until the cursor leaves the line or the text
+  changes. A search with a line offset, such as `/word/+1`, lands at the
+  start of a line and shows nothing.
+- `f*` does not find a hidden `*`. `t` and `T` stop on the character drawn
+  before or after the one found, past any hidden markers.
+- A file opens with the cursor on its first drawn character, so on
+  `# Title` the first `x` deletes the `T`.
 - A `j` or `k` that lands on a hidden character moves to the next one that
   is drawn, and keeps its column for the next line.
 - An `![[embed]]` shows its `![[…]]` line in Insert mode, never the
