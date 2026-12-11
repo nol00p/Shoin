@@ -98,9 +98,22 @@ pub struct ConcealMap {
     pub ops: Vec<Conceal>,
     /// The [`Origin`] of each op in `ops`, index for index.
     origins: Vec<Origin>,
-    /// Display column just after each op. Built when a frame first needs to
-    /// seek into this line, so ordinary rendering pays no indexing cost.
-    display_ends: OnceCell<Vec<usize>>,
+    /// Built when a frame first needs to seek into the concealed line.
+    display_index: OnceCell<Box<DisplayIndex>>,
+}
+
+const REPLACEMENT_STEP: usize = 256;
+
+struct DisplayIndex {
+    ends: Vec<usize>,
+    /// Byte offsets every REPLACEMENT_STEP chars in long non-ASCII replacements.
+    replacement_bytes: Vec<(usize, Vec<usize>)>,
+}
+
+struct DisplayRun {
+    source: Range<usize>,
+    display: Range<usize>,
+    replacement: Option<(usize, usize)>,
 }
 
 /// The set of lines rendered raw this frame.
@@ -342,31 +355,48 @@ impl ConcealMap {
         (text, out)
     }
 
-    fn display_ends(&self) -> &[usize] {
-        self.display_ends.get_or_init(|| {
+    fn display_index(&self) -> &DisplayIndex {
+        self.display_index.get_or_init(|| {
             let (mut src, mut disp) = (0, 0);
-            self.ops.iter().map(|op| {
+            let mut replacement_bytes = Vec::new();
+            let ends = self.ops.iter().enumerate().map(|(i, op)| {
                 let range = op.range();
                 disp += range.start - src;
                 if let Conceal::Replace { text, .. } = op {
-                    disp += text.chars().count();
+                    if text.len() <= REPLACEMENT_STEP {
+                        disp += text.chars().count();
+                    } else if text.is_ascii() {
+                        disp += text.len();
+                    } else {
+                        let mut offsets = Vec::new();
+                        for (col, (byte, _)) in text.char_indices().enumerate() {
+                            if col % REPLACEMENT_STEP == 0 {
+                                offsets.push(byte);
+                            }
+                            disp += 1;
+                        }
+                        if offsets.len() > 1 {
+                            replacement_bytes.push((i, offsets));
+                        }
+                    }
                 }
                 src = range.end;
                 disp
-            }).collect()
+            }).collect();
+            Box::new(DisplayIndex { ends, replacement_bytes })
         })
     }
 
     pub(super) fn display_len(&self, source_len: usize) -> usize {
         self.ops.last().map_or(source_len, |op| {
-            self.display_ends().last().unwrap() + (source_len - op.range().end)
+            self.display_index().ends.last().unwrap() + (source_len - op.range().end)
         })
     }
 
     /// Find the first op with output at or after this display column, and
     /// the beginning of the unchanged text immediately before that op.
     fn seek_display(&self, col: usize) -> (usize, usize, usize) {
-        let ends = self.display_ends();
+        let ends = &self.display_index().ends;
         let next = ends.partition_point(|&end| end <= col);
         if next == 0 {
             (0, 0, 0)
@@ -375,19 +405,58 @@ impl ConcealMap {
         }
     }
 
-    fn source_at_display(&self, col: usize) -> usize {
-        let (next, src, disp) = self.seek_display(col);
-        let source_col = src + (col - disp);
-        self.ops.get(next).map_or(source_col, |op| source_col.min(op.range().start))
+    fn display_runs(&self, window: Range<usize>) -> impl Iterator<Item = DisplayRun> + '_ {
+        let mut start = window.start;
+        std::iter::from_fn(move || {
+            if start >= window.end {
+                return None;
+            }
+            if self.ops.is_empty() {
+                let display = start..window.end;
+                start = window.end;
+                return Some(DisplayRun { source: display.clone(), display, replacement: None });
+            }
+            let (next, src, disp) = self.seek_display(start);
+            let op = self.ops.get(next);
+            let plain_end = op.map_or(window.end, |op| disp + (op.range().start - src));
+            let (source, end, replacement) = if start < plain_end {
+                let end = plain_end.min(window.end);
+                (src + (start - disp)..src + (end - disp), end, None)
+            } else {
+                // Seeking skips hides. A replacement can inherit only the
+                // style of its first source column.
+                let col = op.unwrap().range().start;
+                let end = self.display_index().ends[next].min(window.end);
+                (col..col + 1, end, Some((next, plain_end)))
+            };
+            let display = start..end;
+            start = end;
+            Some(DisplayRun { source, display, replacement })
+        })
     }
 
-    /// Source styles that can contribute to a display window. A replacement
-    /// inherits the style of its first source char even when the window starts
-    /// in the middle of the replacement.
-    pub(super) fn source_window(&self, window: Range<usize>) -> Range<usize> {
-        let start = self.source_at_display(window.start);
-        let end = if window.is_empty() { start } else { self.source_at_display(window.end - 1) + 1 };
-        start..end
+    /// Source columns whose styles can reach the display window.
+    pub(super) fn source_ranges(&self, window: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.display_runs(window).map(|run| run.source)
+    }
+
+    fn replacement_suffix<'a>(&self, op: usize, text: &'a str, len: usize, start: usize) -> std::str::Chars<'a> {
+        if text.len() == len {
+            return text[start..].chars();
+        }
+        let block = start / REPLACEMENT_STEP;
+        let (byte, skip) = if block == 0 {
+            (0, start)
+        } else {
+            let indices = &self.display_index().replacement_bytes;
+            let index = indices.binary_search_by_key(&op, |(op, _)| *op).unwrap();
+            (indices[index].1[block], start % REPLACEMENT_STEP)
+        };
+        let mut chars = text[byte..].chars();
+        if skip != 0 {
+            chars.nth(skip - 1);
+        }
+        chars
     }
 
     /// Render a window in display char columns, with spans relative to the
@@ -397,7 +466,6 @@ impl ConcealMap {
     pub(super) fn render_window(
         &self, source: ropey::RopeSlice<'_>, spans: &[StyledSpan], window: Range<usize>,
     ) -> (String, Vec<StyledSpan>) {
-        let (mut next, mut src, mut disp) = self.seek_display(window.start);
         let mut text = String::new();
         let mut out: Vec<StyledSpan> = Vec::new();
         let mut style_idx = 0;
@@ -418,29 +486,20 @@ impl ConcealMap {
                 _ => out.push(StyledSpan { range: at..at + 1, style }),
             }
         };
-        while disp < window.end {
-            let op = self.ops.get(next);
-            let plain_end = op.map_or(window.end, |op| disp + (op.range().start - src));
-            let (start, end) = (disp.max(window.start), plain_end.min(window.end));
-            if start < end {
-                let from = src + (start - disp);
-                let chars = source.slice(from..from + (end - start));
-                for (offset, ch) in chars.chars().enumerate() {
-                    push(ch, from + offset, None, start + offset);
+        for run in self.display_runs(window.clone()) {
+            if let Some((op, plain_end)) = run.replacement {
+                let Conceal::Replace { text, style, .. } = &self.ops[op] else { unreachable!() };
+                let len = self.display_index().ends[op] - plain_end;
+                let chars = self.replacement_suffix(op, text, len, run.display.start - plain_end);
+                for (at, ch) in run.display.zip(chars) {
+                    push(ch, run.source.start, *style, at);
+                }
+            } else {
+                let from = run.source.start;
+                for (offset, ch) in source.slice(run.source).chars().enumerate() {
+                    push(ch, from + offset, None, run.display.start + offset);
                 }
             }
-            let Some(op) = op.filter(|_| plain_end < window.end) else { break };
-            let op_end = self.display_ends()[next];
-            if let Conceal::Replace { range, text, style } = op {
-                let start = plain_end.max(window.start);
-                let end = op_end.min(window.end);
-                for (at, ch) in (start..end).zip(text.chars().skip(start - plain_end)) {
-                    push(ch, range.start, *style, at);
-                }
-            }
-            disp = op_end;
-            src = op.range().end;
-            next += 1;
         }
         (text, out)
     }
@@ -1378,10 +1437,6 @@ mod tests {
             assert_eq!(map.display_len(len), chars.len(), "{line}");
             for start in 0..=chars.len() {
                 for end in start..=chars.len() {
-                    let cols = map.source_window(start..end);
-                    let styles: Vec<_> = styles.iter().filter(|sp| {
-                        sp.range.start < cols.end && sp.range.end > cols.start
-                    }).cloned().collect();
                     let expected: Vec<_> = spans.iter().filter_map(|sp| {
                         let a = sp.range.start.max(start);
                         let b = sp.range.end.min(end);

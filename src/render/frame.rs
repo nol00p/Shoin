@@ -2384,8 +2384,13 @@ impl Drop for ShownCharge {
 pub(crate) struct ShownMemo {
     raw: OnceCell<Rc<Shown>>,
     concealed: OnceCell<Rc<Shown>>,
-    raw_phases: OnceCell<Vec<usize>>,
-    concealed_phases: OnceCell<Vec<usize>>,
+    tab_phases: OnceCell<Box<TabPhases>>,
+}
+
+#[derive(Default)]
+struct TabPhases {
+    raw: OnceCell<Vec<usize>>,
+    concealed: OnceCell<Vec<usize>>,
 }
 
 impl ShownMemo {
@@ -2393,10 +2398,11 @@ impl ShownMemo {
     // Keep sparse checkpoints only for forms that show tabs mid-line. The
     // entry is rebuilt if the tab width changes.
     fn phase_at(&self, entry: &super::cache::LineEntry, concealed: bool, start: usize, tab: usize) -> usize {
+        let phases = self.tab_phases.get_or_init(Box::default);
         let (shown, phases) = if concealed {
-            (&self.concealed, &self.concealed_phases)
+            (&self.concealed, &phases.concealed)
         } else {
-            (&self.raw, &self.raw_phases)
+            (&self.raw, &phases.raw)
         };
         phases.get_or_init(|| {
             let checkpoints = |chars: &mut dyn Iterator<Item = char>| {
@@ -2538,6 +2544,16 @@ fn display_line_of(
         }
     };
 
+    let plain = || {
+        if concealed {
+            let (text, spans) = entry.cmap.render(source, &entry.styled);
+            DisplayLine { text, spans }
+        } else {
+            DisplayLine { text: source.clone(), spans: entry.styled.clone() }
+        }
+    };
+    let memo = || entry.shown.get_or_make(concealed, &cache.shown_bytes, plain);
+
     if windowed {
         let len = doc.buffer.line_len(line);
         let display_len = if concealed { entry.cmap.display_len(len) } else { len };
@@ -2546,16 +2562,37 @@ fn display_line_of(
         // without measuring the line before it.
         let start = visible.start.min(display_len) / PHASE_STEP * PHASE_STEP;
         let window = start..visible.end.min(display_len);
-        // The source columns that window is drawn from, and their styles.
-        let cols = if concealed { entry.cmap.source_window(window.clone()) } else { window.clone() };
-        // A search match is a property of the TEXT, so it lights up in every
-        // pane showing this document.
-        let matches = app.search_highlights_in(doc, line, source, cols.clone());
-        let first = entry.styled.partition_point(|sp| sp.range.end <= cols.start);
-        let mut styled: Vec<_> = entry.styled[first..].iter()
-            .take_while(|sp| sp.range.start < cols.end)
-            .map(|sp| StyledSpan { range: sp.range.start.max(cols.start)..sp.range.end.min(cols.end), style: sp.style })
-            .collect();
+        // The extra prefix is used only for tab phase. Concealment can also
+        // leave gaps between the source columns that contribute visible styles.
+        let match_window = visible.start.min(display_len)..window.end;
+        let (has_matches, matches) = if concealed {
+            app.search_highlights_in(doc, line, source, entry.cmap.source_ranges(match_window))
+        } else {
+            app.search_highlights_in(doc, line, source, std::iter::once(match_window))
+        };
+        if !other_overlay && matches.is_empty() {
+            if !has_matches {
+                return memo();
+            }
+            // Off-screen matches can share an existing plain form too.
+            let kept = if concealed { &entry.shown.concealed } else { &entry.shown.raw };
+            if let Some(shown) = kept.get() {
+                return Rc::clone(shown);
+            }
+        }
+        let styles_in = |cols: Range<usize>| {
+            let first = entry.styled.partition_point(|sp| sp.range.end <= cols.start);
+            entry.styled[first..].iter().take_while(move |sp| sp.range.start < cols.end)
+                .map(move |sp| StyledSpan {
+                    range: sp.range.start.max(cols.start)..sp.range.end.min(cols.end),
+                    style: sp.style,
+                })
+        };
+        let mut styled: Vec<_> = if concealed {
+            entry.cmap.source_ranges(window.clone()).flat_map(styles_in).collect()
+        } else {
+            styles_in(window.clone()).collect()
+        };
         paint_overlays(&mut styled, len, &matches);
         // The rope, not `source`: it finds a char column without walking the
         // line up to it.
@@ -2577,27 +2614,19 @@ fn display_line_of(
         return Rc::new(shown);
     }
 
-    let matches = app.search_highlights_in(doc, line, source, 0..usize::MAX);
-    // The whole line's form, overlaid on a copy of its styles only when some
-    // overlay applies.
-    let make = || {
-        let mut styled = None;
-        if other_overlay || !matches.is_empty() {
-            let mut overlaid = entry.styled.clone();
-            paint_overlays(&mut overlaid, source.chars().count(), &matches);
-            styled = Some(overlaid);
-        }
-        if concealed {
-            let (text, spans) = entry.cmap.render(source, styled.as_deref().unwrap_or(&entry.styled));
-            DisplayLine { text, spans }
-        } else {
-            DisplayLine { text: source.clone(), spans: styled.unwrap_or_else(|| entry.styled.clone()) }
-        }
-    };
-    if source.len() >= MEMO_BYTES && !other_overlay && matches.is_empty() {
-        return entry.shown.get_or_make(concealed, &cache.shown_bytes, make);
+    let (_, matches) = app.search_highlights_in(doc, line, source, std::iter::once(0..usize::MAX));
+    if !other_overlay && matches.is_empty() {
+        return if source.len() >= MEMO_BYTES { memo() } else { Rc::new(Shown::new(plain())) };
     }
-    Rc::new(Shown::new(make()))
+    let mut styled = entry.styled.clone();
+    paint_overlays(&mut styled, source.chars().count(), &matches);
+    let shown = if concealed {
+        let (text, spans) = entry.cmap.render(source, &styled);
+        DisplayLine { text, spans }
+    } else {
+        DisplayLine { text: source.clone(), spans: styled }
+    };
+    Rc::new(Shown::new(shown))
 }
 
 /// The selected char columns on `line`, if a Visual selection covers it.
@@ -5097,6 +5126,118 @@ mod tests {
             assert_eq!(all[first].trim(), "- $abcdefghij\\,", "stable_gutter {stable}");
             assert_eq!(all[first + 1].trim(), "$tailtailtail", "stable_gutter {stable}");
         }
+    }
+
+    fn set_test_search(app: &mut App, query: &str) {
+        let pattern = crate::text::pattern::Pattern::compile(query, false, None).unwrap();
+        app.search = Some(crate::app::Search::new(query.into(), false, pattern));
+    }
+
+    fn assert_overlay_frame_parity(app: &App) {
+        let draw = || {
+            let mut term = Terminal::new(TestBackend::new(100, 40)).unwrap();
+            term.draw(|f| render(f, app)).unwrap();
+            (term.backend().buffer().clone(), term.get_cursor_position().unwrap())
+        };
+        let windowed = draw();
+        let full = FULL_OVERLAY.with(|flag| {
+            flag.set(true);
+            let result = draw();
+            flag.set(false);
+            result
+        });
+        assert_eq!(windowed, full);
+    }
+
+    #[test]
+    fn search_elsewhere_keeps_the_long_table_row_memo() {
+        let table = format!("needle\n\n| col |\n| --- |\n| {} |\n", "a".repeat(200_000));
+        let mut app = app_with(&table);
+        let mut cache = RenderCache::default();
+        cache.sync(&app, 80);
+        assert!(matches!(app.blocks.kinds[4], BlockKind::Table));
+        let plain = display_line_of(&app, &app, &cache, 4, true, || unreachable!());
+        set_test_search(&mut app, "needle");
+        let searching = display_line_of(&app, &app, &cache, 4, true, || 0..app.buffer.line_len(4));
+        assert!(Rc::ptr_eq(&plain, &searching));
+        assert_overlay_frame_parity(&app);
+
+        let mut app = app_with(&format!("first\nneedle {}\n", "a ".repeat(20_000)));
+        let mut cache = RenderCache::default();
+        cache.sync(&app, 80);
+        // Use the real wrapped row's window, whose phase prefix contains the match.
+        let top = cache.line_rows(1).0;
+        let row = cache.row(top + 1).unwrap();
+        assert!((6..PHASE_STEP).contains(&row.start_col));
+        let plain = display_line_of(&app, &app, &cache, 1, true, || unreachable!());
+        set_test_search(&mut app, "needle");
+        let searching = display_line_of(&app, &app, &cache, 1, true, || row.start_col..row.end_col);
+        assert!(Rc::ptr_eq(&plain, &searching));
+    }
+
+    #[test]
+    fn search_skips_the_hidden_url_but_keeps_visible_matches() {
+        let text = format!("first\n[ax]({}) ya\n", "a".repeat(200_000));
+        let mut app = app_with(&text);
+        set_test_search(&mut app, "a");
+        assert_overlay_frame_parity(&app);
+        let cache = app.cache.borrow();
+        assert!(cache.is_concealed(1));
+        let entry = cache.entry(1).unwrap();
+        let len = entry.cmap.display_len(app.buffer.line_len(1));
+        let (has_matches, matches) = app.search_highlights_in(&app, 1, &entry.source, entry.cmap.source_ranges(0..len));
+        assert!(has_matches);
+        assert_eq!(matches.first(), Some(&(1..2)));
+        assert!(matches.iter().all(|m| m.end <= 3 || m.start > 200_000));
+        let shown = display_line_of(&app, &app, &cache, 1, true, || 0..len);
+        assert_eq!(shown.line.text, "ax ya");
+    }
+
+    #[test]
+    fn search_draws_the_tail_of_a_long_math_replacement() {
+        let text = format!("first\n${}x$ z\nlast", "\\alpha+".repeat(100_000));
+        let mut app = app_with(&text);
+        app.buffer.cursor = Cursor::new(2, 0);
+        app.active = crate::render::conceal::ActiveSet { start: 2, end: 2 };
+        set_test_search(&mut app, "z");
+        assert_overlay_frame_parity(&app);
+        let top = app.layout.pane(app.focus_pane).unwrap().scroll.get();
+        let cache = app.cache.borrow();
+        assert!(cache.is_concealed(1));
+        let row = cache.row(top).unwrap();
+        assert_eq!(row.line(), 1);
+        assert!(row.start_col > 190_000, "{}", row.start_col);
+    }
+
+    #[test]
+    fn tab_checkpoints_are_allocated_only_for_a_deep_window_with_tabs() {
+        let long = "中x\t  ".repeat(5_000);
+        let text = format!("hello\n{long} needle\nlast");
+        let mut app = app_with(&text);
+        set_test_search(&mut app, "needle");
+        let mut cache = RenderCache::default();
+        cache.sync(&app, 80);
+        let entry = cache.entry(1).unwrap();
+        let short = cache.entry(0).unwrap();
+        let drawn = display_line_of(&app, &app, &cache, 0, true, || unreachable!());
+        assert_eq!(drawn.line.text, "hello");
+        assert!(short.shown.tab_phases.get().is_none());
+        let end = app.buffer.line_len(1);
+        let full = FULL_OVERLAY.with(|flag| {
+            flag.set(true);
+            let shown = display_line_of(&app, &app, &cache, 1, true, || unreachable!());
+            flag.set(false);
+            shown
+        });
+        assert!(entry.shown.tab_phases.get().is_none());
+        let tail = display_line_of(&app, &app, &cache, 1, true, || end - 80..end);
+        assert_eq!(tail.chars, full.chars[tail.start..]);
+        let tab = app.config.editor.tab_width.max(1);
+        assert_eq!(tail.row_phase(0, tail.chars.len(), tab) % tab,
+            full.row_phase(tail.start, full.chars.len(), tab) % tab);
+        let phases = entry.shown.tab_phases.get().unwrap();
+        assert_eq!(phases.raw.get().is_some(), !cache.is_concealed(1));
+        assert_eq!(phases.concealed.get().is_some(), cache.is_concealed(1));
     }
 
     /// A long line's drawn form is kept on its cache entry between frames
