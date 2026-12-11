@@ -41,9 +41,15 @@ pub fn styled(app: &mut App, width: u16) -> String {
     app.numbers = NumberMode::Off;
     app.embed_mode = crate::transclude::Mode::Full;
 
+    // Use the same terminal row budget in both passes. The second buffer
+    // holds a full document, whose height already includes the pictures.
+    let picture_rows = ratatui::crossterm::terminal::size()
+        .map_or(24, |(_, height)| height)
+        .saturating_sub(2);
+
     // One draw to fill the render cache, which then knows how many rows the
     // document wraps into; the second draw is exactly that tall.
-    draw(app, width, 1);
+    draw(app, width, 1, picture_rows);
     // Give the same worker a fixed total budget to preview fences on a page.
     // Anything still pending stays as source. Measure again after polling.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -58,13 +64,13 @@ pub fn styled(app: &mut App, width: u16) -> String {
         drop(cache);
         std::thread::sleep(std::time::Duration::from_millis(10));
         if app.poll_mermaid() {
-            draw(app, width, 1);
+            draw(app, width, 1, picture_rows);
         }
     }
     let rows = app.docs[app.current()].cache.borrow().total_rows();
     let pad = app.config.layout.padding_top + app.config.layout.padding_bottom;
     let height = (rows + pad as usize).clamp(1, u16::MAX as usize) as u16;
-    let buf = draw(app, width, height);
+    let buf = draw(app, width, height, picture_rows);
     let top = app.config.layout.padding_top.min(height / 4);
     let hidden = top..top.saturating_add(front_matter_rows(app));
     let (after_row, first_picture) = pictures(app);
@@ -154,10 +160,10 @@ pub fn page(text: &str) -> bool {
     true
 }
 
-fn draw(app: &App, width: u16, height: u16) -> Buffer {
+fn draw(app: &App, width: u16, height: u16, picture_rows: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width.max(1), height)).expect("an in-memory terminal");
     terminal
-        .draw(|f| crate::render::frame::render(f, app))
+        .draw(|f| crate::render::frame::render_with_picture_height(f, app, Some(picture_rows)))
         .expect("drawing into memory");
     terminal.backend().buffer().clone()
 }

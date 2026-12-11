@@ -45,6 +45,7 @@ case "$*" in
     ;;
   *)
     if [ -e "$dir/fail" ]; then cat >/dev/null; echo oops >&2; exit 3; fi
+    if [ -e "$dir/text-output" ]; then cat >/dev/null; cat "$dir/text-output"; exit; fi
     read first; read second; cat >/dev/null
     printf 'D[%s]\n' "$second"
     ;;
@@ -487,4 +488,147 @@ fn a_pending_picture_shows_the_text_and_swaps_in_when_ready() {
     let rows = screen(&mut f.app);
     assert!(has(&rows, "graph TD"));
     assert!(f.app.images.borrow().is_empty());
+}
+
+#[test]
+fn wide_diagram_rows_end_with_a_dim_marker_at_the_text_edge() {
+    let source = "intro\n  ```mermaid\n  graph TD\n  A-->B\n  ```\nafter\n";
+    let mut f = fixture(source, &[("text-output", "1234567👩‍💻tail\nshort\n👩‍💻abcdefghijk\n")], |c| {
+        c.layout.measure = 11;
+    });
+    let rows = settle(&mut f.app, |rows| has(rows, "1234567 …"));
+    let first = rows.iter().position(|row| row.contains("1234567 …")).unwrap() as u16;
+    let buf = draw(&mut f.app);
+    let edge = (f.app.term_size.0 - 11) / 2 + 10;
+    for y in [first, first + 2] {
+        assert_eq!(buf[(edge, y)].symbol(), "…");
+        assert_eq!(buf[(edge, y)].fg, f.app.theme.text_dim.to_ratatui());
+    }
+    assert!(rows[first as usize + 1].contains("short"));
+    assert!(!rows[first as usize + 1].contains('…'));
+    assert!(rows[first as usize + 2].contains("👩‍💻 abcdef…"), "{}", rows[first as usize + 2]);
+    assert!(!has(&rows, "graph TD"));
+
+    goto(&mut f.app, 2);
+    let rows = screen(&mut f.app);
+    assert!(has(&rows, "graph TD") && has(&rows, "A-->B"));
+    assert!(!has(&rows, "1234567"));
+}
+
+#[test]
+fn changing_only_pane_height_refits_a_cached_mermaid_png() {
+    let mut f = fixture("intro\n```mermaid\ngraph TD\nA-->B\n```\nafter\n", &[], |c| {
+        c.markdown.mermaid_graphics = true;
+        c.layout.padding_top = 0;
+        c.layout.padding_bottom = 0;
+        c.status.enabled = false;
+        c.hints.enabled = false;
+    });
+    std::fs::write(f.dir.join("diagram.png"), crate::test_support::sized_png(320, 640)).unwrap();
+    f.app.image_protocol = crate::image::Protocol::Kitty;
+    f.app.term_size = (80, 34);
+    settle(&mut f.app, |rows| has(rows, "after") && !has(rows, "graph TD") && !has(rows, "D[A-->B]"));
+    let png = |app: &App| {
+        let cache = app.cache.borrow();
+        cache.mermaid_picture(1).map(|p| (p.cols, p.rows, p.id))
+    };
+    let (cols, rows, id) = png(&f.app).unwrap();
+    assert_eq!((cols, rows), (34, 32));
+
+    f.app.term_size.1 = 26;
+    screen(&mut f.app);
+    assert_eq!(png(&f.app), Some((25, 24, id)));
+
+    f.app.term_size.1 = 48;
+    screen(&mut f.app);
+    assert_eq!(png(&f.app), Some((40, 38, id)));
+}
+
+#[test]
+fn mermaid_previews_stay_inside_narrow_side_by_side_panes() {
+    use crate::render::mermaid::{PicturePreview, Preview};
+
+    let source = "intro\n```mermaid\ngraph TD\nA-->B\n```\nafter\n";
+    let mut f = fixture(source, &[("text-output", "123456789xyz\n")], |c| {
+        c.markdown.mermaid_graphics = true;
+        c.status.enabled = false;
+        c.hints.enabled = false;
+    });
+    std::fs::write(f.dir.join("diagram.png"), crate::test_support::sized_png(192, 96)).unwrap();
+    f.app.image_protocol = crate::image::Protocol::Kitty;
+    f.app.split_pane_for_test(true);
+    f.app.term_size = (13, 30);
+
+    let geo = f.app.layout.geometry(f.app.pane_area());
+    assert_eq!(geo.panes[0].1.width, 6);
+    screen(&mut f.app);
+    let body = "graph TD\nA-->B\n";
+    let executable = f.app.config.markdown.mermaid_renderer.clone().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        {
+            let renderer = f.app.mermaid.borrow();
+            if matches!(renderer.cached_png(&executable, body), Some(PicturePreview::Ready(_)))
+                && matches!(renderer.cached(&executable, body), Some(Preview::Ready(_)))
+            {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "the text and PNG previews must both be ready");
+        if !f.app.poll_mermaid() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let buf = draw(&mut f.app);
+    assert!(f.app.images.borrow().is_empty(), "a 24-cell PNG cannot fit at its 8-cell floor");
+    let rows = rows_of(&buf);
+    let y = rows.iter().position(|row| row.starts_with("12345…"))
+        .unwrap_or_else(|| panic!("expected marker at left pane edge:\n{}", rows.join("\n")));
+    assert_eq!(buf[(6, y as u16)].symbol(), " ");
+    assert_eq!(buf[(6, y as u16)].bg, f.app.theme.text_dim.to_ratatui());
+    assert!(rows[y].ends_with("12345…"));
+}
+
+#[test]
+fn mermaid_clipping_uses_ratatui_cell_widths() {
+    let source = "intro\n```mermaid\ngraph TD\nA-->B\n```\nafter\n";
+    let mut f = fixture(source, &[("text-output", "1234567ｶﾞ\n123456ｶﾞtail\n123456👩‍💻\n")], |c| {
+        c.layout.measure = 8;
+    });
+    let rows = settle(&mut f.app, |rows| has(rows, "1234567"));
+    let first = rows.iter().position(|row| row.contains("1234567")).unwrap();
+    assert!(rows[first].contains("1234567…"), "{}", rows[first]);
+    assert!(rows[first + 1].contains("123456 …"), "{}", rows[first + 1]);
+    assert!(rows[first + 2].contains("123456👩‍💻 "), "{}", rows[first + 2]);
+}
+
+#[test]
+fn stacked_panes_reuse_mermaid_fits_on_cursor_motion() {
+    let source = "intro\nsecond\n```mermaid\ngraph TD\nA-->B\n```\nafter\n";
+    let mut f = fixture(source, &[], |c| {
+        c.markdown.mermaid_graphics = true;
+        c.layout.padding_top = 0;
+        c.layout.padding_bottom = 0;
+        c.status.enabled = false;
+        c.hints.enabled = false;
+    });
+    std::fs::write(f.dir.join("diagram.png"), crate::test_support::sized_png(320, 640)).unwrap();
+    f.app.image_protocol = crate::image::Protocol::Kitty;
+    f.app.term_size = (80, 76);
+    f.app.split_pane_for_test(false);
+    let ids = f.app.layout.ids();
+    f.app.layout.pane_mut(ids[0]).unwrap().weight = 30;
+    f.app.layout.pane_mut(ids[1]).unwrap().weight = 45;
+    let geo = f.app.layout.geometry(f.app.pane_area());
+    assert_eq!((geo.panes[0].1.height, geo.panes[1].1.height), (30, 45));
+
+    settle(&mut f.app, |rows| has(rows, "after") && !has(rows, "graph TD") && !has(rows, "D[A-->B]"));
+    let placements = f.app.images.borrow().clone();
+    assert_eq!(placements.iter().map(|p| p.rows).collect::<Vec<_>>(), [28, 38]);
+    let fits = crate::image::MERMAID_FITS.get();
+    key(&mut f.app, KeyCode::Char('j'));
+    assert_eq!(f.app.buffer.cursor.line, 1);
+    screen(&mut f.app);
+    assert_eq!(*f.app.images.borrow(), placements);
+    assert_eq!(crate::image::MERMAID_FITS.get(), fits, "cursor motion must reuse both fits and PNG IDs");
 }
