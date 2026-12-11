@@ -265,21 +265,32 @@ impl ConcealMap {
         src
     }
 
-    /// Whether the cursor may rest on source column `col` of this line drawn
-    /// concealed: a character drawn as itself, or the first source column of
-    /// inline text drawn in place of its source (math, an escape), which
-    /// stands for all of it. Hidden markers and block markers drawn as
-    /// glyphs (a bullet, a quote bar, an indent guide) are not places to
-    /// rest: the cursor moves over the text, as it is seen.
-    pub fn rests_on(&self, col: usize) -> bool {
+    /// The column the cursor rests on for source column `col` of this line
+    /// drawn concealed: `col` itself when it is drawn as itself, the start of
+    /// inline text drawn in its place (math, an escape) when it is inside
+    /// one, as that stands for all of it. `None` for a hidden marker or a
+    /// block marker drawn as a glyph (a bullet, a quote bar, an indent
+    /// guide): the cursor moves over the text, as it is seen. A word motion
+    /// that lands inside `$\alpha$` has landed on the α.
+    pub fn drawn_at(&self, col: usize) -> Option<usize> {
         let i = self.ops.partition_point(|op| op.range().end <= col);
         match self.ops.get(i) {
-            Some(op) if op.range().start <= col => {
-                matches!(op, Conceal::Replace { range, .. } if range.start == col)
-                    && self.origins[i] == Origin::Inline
-            }
-            _ => true,
+            Some(op) if op.range().start <= col => match op {
+                Conceal::Replace { range, .. } if self.origins[i] == Origin::Inline => Some(range.start),
+                _ => None,
+            },
+            _ => Some(col),
         }
+    }
+
+    /// Where the line's body starts, past its block markers and the blanks
+    /// after them (`- `, `> `, `## `, indent guides): the first place the
+    /// cursor rests on a line that has them. `None` for a line that opens
+    /// with no block marker.
+    pub fn body_start(&self, source: &str) -> Option<usize> {
+        let chars: Vec<char> = source.chars().collect();
+        let end = self.leading_run(&chars).last()?.range().end;
+        Some(chars[end..].iter().position(|c| !c.is_whitespace()).map_or(chars.len(), |n| end + n))
     }
 
     /// The index in the drawn (concealed) text of the character source column

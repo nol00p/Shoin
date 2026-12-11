@@ -55,6 +55,25 @@ pub(super) struct Revealed {
     line: usize,
 }
 
+/// Where the cursor may rest on a rendered line: on what is drawn, past the
+/// line's block markers and the blanks after them.
+struct Rests {
+    map: ConcealMap,
+    /// `ConcealMap::body_start`, or 0.
+    body: usize,
+    len: usize,
+}
+
+impl Rests {
+    /// `ConcealMap::drawn_at`, before the body nowhere.
+    fn drawn_at(&self, col: usize) -> Option<usize> {
+        if col < self.body {
+            return None;
+        }
+        self.map.drawn_at(col)
+    }
+}
+
 /// Which way a cursor left on a hidden character looks first for one it
 /// can rest on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,32 +165,40 @@ impl App {
     }
 
     /// Whether the cursor may stand on `at`: anywhere on a line shown raw;
-    /// on a rendered line, only where `ConcealMap::rests_on` says, unless the
+    /// on a rendered line, only on what is drawn ([`Rests`]), unless the
     /// line has nowhere to rest (a rule, an empty list item), where anywhere
     /// will do. For the current document in edit mode.
     pub(super) fn rests_at(&self, at: Cursor) -> bool {
-        if !self.renders_cursor_line() || self.search_revealed() == Some(at.line) {
-            return true;
+        self.drawn_at(at) == Some(at.col)
+    }
+
+    /// Where the cursor rests for `at` ([`Rests::drawn_at`]): itself on a
+    /// line shown raw or with nowhere to rest, the start of the inline text
+    /// drawn in its place inside one, `None` on a hidden character.
+    fn drawn_at(&self, at: Cursor) -> Option<usize> {
+        match self.rests(at.line) {
+            Some(rests) if at.col < rests.len => rests.drawn_at(at.col),
+            _ => Some(at.col),
         }
-        let len = self.buffer.line_len(at.line);
-        if at.col >= len {
-            return true;
-        }
-        let Some((_, map)) = crate::render::cache::line_conceal(self, at.line) else { return true };
-        map.rests_on(at.col) || !(0..len).any(|c| map.rests_on(c))
     }
 
     /// The columns of `line` the cursor may rest on, in order, while Normal
     /// mode renders it; `None` when it is shown raw or has nowhere to rest,
     /// and every column will do.
     fn rest_cols(&self, line: usize) -> Option<Vec<usize>> {
+        let rests = self.rests(line)?;
+        Some((0..rests.len).filter(|&c| rests.drawn_at(c) == Some(c)).collect())
+    }
+
+    /// Where the cursor may rest on `line` while Normal mode renders it:
+    /// `None` when it is shown raw, or has nowhere to rest.
+    fn rests(&self, line: usize) -> Option<Rests> {
         if !self.renders_cursor_line() || self.search_revealed() == Some(line) {
             return None;
         }
-        let len = self.buffer.line_len(line);
-        let (_, map): (String, ConcealMap) = crate::render::cache::line_conceal(self, line)?;
-        let cols: Vec<usize> = (0..len).filter(|&c| map.rests_on(c)).collect();
-        (!cols.is_empty()).then_some(cols)
+        let (source, map) = crate::render::cache::line_conceal(self, line)?;
+        let rests = Rests { body: map.body_start(&source).unwrap_or(0), len: source.chars().count(), map };
+        (0..rests.len).any(|c| rests.drawn_at(c) == Some(c)).then_some(rests)
     }
 
     /// Move the cursor off a hidden character of its rendered line, onto the
@@ -210,6 +237,11 @@ impl App {
         if !matches!(self.mode, Mode::Normal) || self.view {
             return false;
         }
+        // From where the caret is drawn: a cursor still on a hidden character
+        // (a file opened on a heading's `#`) is drawn on the one after it.
+        if matches!(m, Motion::Left | Motion::Right | Motion::WordForward { .. } | Motion::WordBack { .. } | Motion::WordEnd { .. }) {
+            self.rest_cursor(Toward::Forward, false);
+        }
         match m {
             Motion::Left | Motion::Right => {
                 let at = self.buffer.cursor;
@@ -243,7 +275,10 @@ impl App {
                 'count: for _ in 0..count {
                     // A step that lands on a hidden word takes another, as
                     // many as the hidden words in a row; a step that cannot
-                    // move ends the motion where it is.
+                    // move ends the motion where it is. One inside math drawn
+                    // in place of its source lands on what is drawn, its
+                    // start, unless that is where the word began.
+                    let start = self.buffer.cursor;
                     loop {
                         let from = self.buffer.cursor;
                         let Some(res) = motion::resolve(&self.buffer, m, 1, page, false, tab) else { break 'count };
@@ -251,7 +286,9 @@ impl App {
                             break 'count;
                         }
                         self.buffer.cursor = res.target;
-                        if self.rests_at(res.target) {
+                        let drawn = self.drawn_at(res.target);
+                        if let Some(col) = drawn.filter(|&c| (res.target.line, c) != (start.line, start.col)) {
+                            self.buffer.cursor.set_col(col);
                             break;
                         }
                     }
