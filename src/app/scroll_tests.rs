@@ -1,0 +1,374 @@
+//! The wheel (and `Ctrl-e` / `Ctrl-y`, which share its code): the view
+//! moves three rows a notch, and the cursor stays inside it, moving only
+//! as far as it must, whatever the rows above or below it are drawn from.
+
+use super::*;
+use crate::test_support;
+use ratatui::{backend::TestBackend, Terminal};
+
+const W: u16 = 80;
+const H: u16 = 20;
+
+fn app_sized(text: &str, w: u16, h: u16) -> App {
+    let mut app = test_support::app_with(text);
+    app.term_size = (w, h);
+    app
+}
+
+fn key(app: &mut App, code: KeyCode) {
+    app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    app.sync_after_input();
+}
+
+fn feed(app: &mut App, keys: &str) {
+    for c in keys.chars() {
+        match c {
+            '\r' => key(app, KeyCode::Enter),
+            '\x1b' => key(app, KeyCode::Esc),
+            c => key(app, KeyCode::Char(c)),
+        }
+    }
+}
+
+/// One notch of the wheel, then the frame the event loop draws after it.
+fn wheel(app: &mut App, up: bool) -> Vec<String> {
+    wheel_set(app, up).1
+}
+
+/// One notch of the wheel: the top it sets, and the frame drawn after it.
+fn wheel_set(app: &mut App, up: bool) -> (usize, Vec<String>) {
+    let kind = if up { MouseEventKind::ScrollUp } else { MouseEventKind::ScrollDown };
+    app.on_mouse(MouseEvent { kind, column: 10, row: 5, modifiers: KeyModifiers::NONE });
+    app.sync_after_input();
+    (app.scroll_hint(), draw(app))
+}
+
+/// Draw a frame at the app's size, one string per row, trailing spaces
+/// trimmed.
+fn draw(app: &mut App) -> Vec<String> {
+    app.refresh_blocks();
+    let (w, h) = app.term_size;
+    let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+    t.draw(|f| crate::render::frame::render(f, app)).unwrap();
+    let buf = t.backend().buffer().clone();
+    (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect()
+}
+
+/// The focused pane's top row and the cursor's row, as the last frame drew
+/// them.
+fn rows(app: &App) -> (usize, usize) {
+    let c = app.buffer.cursor;
+    (app.scroll_hint(), app.cache.borrow().locate(c.line, c.col).0)
+}
+
+/// The focused pane's text height and `scroll_off` as it applies there.
+fn window(app: &App) -> (usize, usize) {
+    let area = app.pane_area();
+    let rect = app.layout.geometry(area).panes.iter().find(|(id, _)| *id == app.focus_pane).unwrap().1;
+    let lay = crate::render::layout::Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    let h = (lay.height as usize).max(1);
+    (h, (app.config.editor.scroll_off as usize).min((h - 1) / 2))
+}
+
+/// A paragraph wrapped over `n` rows of an 80-column terminal.
+fn paragraph(word: &str, n: usize) -> String {
+    vec![word; n * 72 / (word.len() + 1)].join(" ")
+}
+
+fn tall_math(rows: usize) -> String {
+    let rows: Vec<String> = (0..rows).map(|i| format!("a_{{{i}}} & b_{{{i}}}")).collect();
+    format!("$$\n\\begin{{pmatrix}}\n{}\n\\end{{pmatrix}}\n$$", rows.join(" \\\\\n"))
+}
+
+fn lines(name: &str, n: usize) -> String {
+    (0..n).map(|i| format!("{name} {i}\n")).collect()
+}
+
+/// Every kind of row the wheel has to pass, mixed.
+fn mixed() -> String {
+    let mut s = String::from("# Title\n\nshort line\n\n");
+    s += &paragraph("word", 6);
+    s += "\n\n";
+    s += &tall_math(20);
+    s += "\n\n| a | b |\n|---|---|\n";
+    s += &(0..8).map(|i| format!("| x{i} | y{i} |\n")).collect::<String>();
+    s += "\n```mermaid\ngraph TD\n  A-->B\n  B-->C\n```\n\n## Section\n\n";
+    s += &paragraph("long", 5);
+    s += "\ns\n\n";
+    s += &lines("line", 30);
+    s
+}
+
+/// The document #212 was found in: a Mermaid fence shown as its source,
+/// then a paragraph wrapped over five rows with lines after it.
+fn reported() -> String {
+    let mut s = lines("line", 10);
+    s += "\n```mermaid\ngraph TD\n  A-->B\n  B-->C\n  C-->D\n```\n\n## Section\n\n";
+    s += &["long"; 60].join(" ");
+    s += "\ns\n\n";
+    s += &lines("line", 30);
+    s
+}
+
+/// Lines whose markers are hidden off the cursor: each is shorter, and
+/// wraps over fewer rows, than when the cursor is on it.
+fn concealed() -> String {
+    (0..40)
+        .map(|i| format!("a [link number {i}](https://example.com/{i}/a/long/path) and **bold {i}** text that wraps past the measure here\n"))
+        .collect()
+}
+
+/// The documents and settings the wheel is tried on.
+fn cases() -> Vec<(&'static str, App)> {
+    let sized = |text: &str| app_sized(text, W, H);
+    let mut out = vec![
+        ("mixed", sized(&mixed())),
+        ("the report's", sized(&reported())),
+        ("concealed", sized(&concealed())),
+        ("tall math", sized(&format!("intro\n\n{}\n\nafter\n", tall_math(30)))),
+        ("tall math at the ends", sized(&tall_math(30))),
+        ("paragraph taller than the pane", sized(&format!("intro\n\n{}\n\nafter\n", paragraph("long", 40)))),
+        ("only a tall paragraph", sized(&paragraph("long", 40))),
+    ];
+    let mut spaced = sized(&format!("{}{}\n{}", lines("line", 20), paragraph("word", 4), lines("more", 20)));
+    spaced.config.layout.line_spacing = 1;
+    out.push(("line spacing", spaced));
+    let mut tight = sized(&mixed());
+    tight.config.editor.scroll_off = 0;
+    out.push(("scroll_off 0", tight));
+    let mut tex = sized(&format!(
+        "\\section{{One}}\n\n{}\n\n\\[\n\\begin{{pmatrix}}\n{}\n\\end{{pmatrix}}\n\\]\n\n{}",
+        paragraph("text", 4),
+        (0..25).map(|i| format!("a_{i} & b_{i}")).collect::<Vec<_>>().join(" \\\\\n"),
+        lines("after", 20)
+    ));
+    tex.buffer.syntax = crate::text::buffer::Syntax::Tex;
+    out.push(("tex", tex));
+    let mut folded = sized(&format!(
+        "# One\n\n{}\n# Two\n\n{}\n# Three\n\n{}",
+        lines("one", 30),
+        lines("two", 30),
+        lines("three", 30)
+    ));
+    draw(&mut folded);
+    feed(&mut folded, "/# Two\rza");
+    out.push(("a fold", folded));
+    // An embed taller than the pane, between lines and at the very top.
+    let dir = std::env::temp_dir().join(format!("shoin-wheel-embed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frag.md"), lines("frag line", 30)).unwrap();
+    for (name, host) in [("a tall embed", format!("{}\n![[frag]]\n\n{}", lines("one", 10), lines("two", 30))), ("a tall embed first", format!("![[frag]]\n{}", lines("two", 30)))] {
+        let file = dir.join(format!("{}.md", name.replace(' ', "-")));
+        std::fs::write(&file, host).unwrap();
+        let mut app = App::new(Config::default(), Some(file), None).unwrap();
+        app.term_size = (W, H);
+        app.embed_mode = crate::transclude::Mode::Short;
+        out.push((name, app));
+    }
+    let mut split = sized(&mixed());
+    split.term_size = (W, 2 * H);
+    feed(&mut split, ":split\r");
+    out.push(("a split", split));
+    out
+}
+
+/// What goes wrong in `app` when it is wheeled up (`up`) or down from
+/// `start`, in `mode`, until it reaches that end of the text: a notch that
+/// does not move the view while there is more to see, one whose view the
+/// frame has to move again to find the cursor, or one that leaves the
+/// cursor outside the view.
+fn wheel_through(name: &str, mut app: App, mode: &str, start: &str, up: bool) -> Vec<String> {
+    draw(&mut app);
+    feed(&mut app, start);
+    draw(&mut app);
+    match mode {
+        "insert" => feed(&mut app, "i"),
+        "append" => feed(&mut app, "A"),
+        "visual" => feed(&mut app, "v"),
+        "visual line" => feed(&mut app, "V"),
+        "read-only" => app.set_view(true),
+        _ => {}
+    }
+    let mut screen = draw(&mut app);
+    let (height, pad) = window(&app);
+    let mut wrong = vec![];
+    // The end of the text, as far as scrolling down goes: on the top row
+    // in read-only mode, `scroll_off` rows below the top in the others.
+    // (The empty line after a final newline has a row, but the cursor
+    // never stands on it, so it is not scrolled to.)
+    let at_end = |app: &App, top: usize| {
+        let cache = app.cache.borrow();
+        let last = match app.mode.allows_past_end() {
+            true => cache.total_rows() - 1,
+            false => cache.line_rows(app.buffer.last_line()).1,
+        };
+        if app.view { last < top + height } else { last <= top + pad }
+    };
+    for notch in 0..400 {
+        let (top, _) = rows(&app);
+        if (up && top == 0) || (!up && at_end(&app, top)) {
+            return wrong;
+        }
+        let (set, next) = wheel_set(&mut app, up);
+        let (now, cursor) = rows(&app);
+        let what = format!(
+            "{name}, {mode}, {start}, wheel {} notch {notch}: top {top} -> {now}, cursor {:?} on row {cursor}",
+            if up { "up" } else { "down" },
+            app.buffer.cursor
+        );
+        if !app.view {
+            // The view the wheel set is the one drawn: the frame did not
+            // have to scroll on to find the cursor.
+            if set != now {
+                wrong.push(format!("the frame moved the view from {set}: {what}"));
+            }
+            let lo = if now == 0 { 0 } else { now + pad };
+            let hi = now + height - 1 - pad;
+            let total = app.cache.borrow().total_rows();
+            if cursor < lo || (cursor > hi && now + height < total) {
+                wrong.push(format!("cursor outside the view: {what}"));
+            }
+        }
+        if next == screen {
+            wrong.push(format!("stuck: {what}\n{}", next.join("\n")));
+            return wrong;
+        }
+        screen = next;
+    }
+    wrong.push(format!("{name}, {mode}, {start}: never got to the end"));
+    wrong
+}
+
+/// From the end, the middle or the start, the cursor at the start or the
+/// end of its line: wheeling up reaches the top of the file and wheeling
+/// down the end, the view moves every notch, and in every editing mode the
+/// cursor stays inside the view, `scroll_off` in from its edges.
+#[test]
+fn the_wheel_reaches_both_ends_with_the_cursor_in_view() {
+    let modes = ["normal", "insert", "append", "visual", "visual line", "read-only"];
+    let mut wrong = vec![];
+    for mode in modes {
+        for (start, up) in [("G", true), ("G$", true), ("50%$", true), ("50%", false), ("gg", false), ("gg$", false)] {
+            for (name, app) in cases() {
+                wrong.extend(wheel_through(name, app, mode, start, up));
+            }
+        }
+    }
+    std::fs::remove_dir_all(std::env::temp_dir().join(format!("shoin-wheel-embed-{}", std::process::id()))).ok();
+    assert!(wrong.is_empty(), "{} failures:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The bug report (#212): wheeled up from the end, the cursor reached the
+/// first row of its own wrapped line with its column still on a later row,
+/// so the next frame scrolled back down to it, and the view stuck there.
+/// Plain lines draw the same wherever the cursor is, so every notch moves
+/// the view exactly three rows, through paragraphs of any height.
+#[test]
+fn wheel_up_carries_the_cursor_up_its_own_wrapped_line() {
+    for n in 2..=9 {
+        let mut app = app_sized(&format!("{}\n{}\ns\n\n{}", lines("above", 20), paragraph("long", n), lines("below", 20)), W, H);
+        draw(&mut app);
+        for start in ["G", "G$"] {
+            feed(&mut app, start);
+            draw(&mut app);
+            while app.scroll_hint() > 0 {
+                let top = app.scroll_hint();
+                wheel(&mut app, true);
+                assert_eq!(app.scroll_hint(), top.saturating_sub(3), "{n} rows, from {start}: {:?}", app.buffer.cursor);
+                let (now, row) = rows(&app);
+                let (height, pad) = window(&app);
+                assert!(row <= now + height - 1 - pad, "{n} rows, from {start}: the cursor is below the view");
+            }
+        }
+    }
+}
+
+/// Lines drawn shorter off the cursor (their markers hidden): wheeled up
+/// from the end of the last one, the cursor carried onto each line in turn
+/// is drawn with its markers again, over more rows. The view still moves
+/// every notch and gets to the top of the file; it stuck a row short of it.
+#[test]
+fn wheel_up_reaches_the_top_through_concealed_lines() {
+    for mode in ["", "A", "v"] {
+        let mut app = app_sized(&concealed(), W, H);
+        draw(&mut app);
+        feed(&mut app, "G$");
+        feed(&mut app, mode);
+        let mut screen = draw(&mut app);
+        for _ in 0..100 {
+            if app.scroll_hint() == 0 {
+                break;
+            }
+            let top = app.scroll_hint();
+            let next = wheel(&mut app, true);
+            assert_ne!(next, screen, "{mode:?}: stuck at {:?}", rows(&app));
+            // The lines it reveals are under the top: the rows above it
+            // are as they were, so the view moves by three of them.
+            assert_eq!(app.scroll_hint(), top.saturating_sub(3), "{mode:?}");
+            screen = next;
+        }
+        assert_eq!(app.scroll_hint(), 0, "{mode:?}");
+    }
+}
+
+/// Wheeled down, the view goes on until the last line is `scroll_off`
+/// rows from the top, even when that line is wrapped and is drawn over
+/// more rows with the cursor on it; the row of the empty line after the
+/// final newline, which the cursor cannot stand on, is not scrolled to.
+#[test]
+fn wheel_down_reaches_the_end_through_concealed_lines() {
+    let mut app = app_sized(&concealed(), W, H);
+    draw(&mut app);
+    let mut screen = draw(&mut app);
+    let (_, pad) = window(&app);
+    for _ in 0..100 {
+        let next = wheel(&mut app, false);
+        if next == screen {
+            break;
+        }
+        screen = next;
+    }
+    let last = app.buffer.last_line();
+    assert_eq!(app.buffer.cursor.line, last);
+    let end = app.cache.borrow().line_rows(last).1;
+    assert_eq!(app.scroll_hint(), end - pad, "the last line's last row scroll_off rows from the top");
+}
+
+/// The matrix row at the top of the text area, laid out (`a₂₀`) or as
+/// source (`a_{20}`).
+fn top_matrix_row(screen: &[String]) -> Option<usize> {
+    let row = screen.iter().find(|r| !r.trim().is_empty())?;
+    let at = row.find('a')?;
+    let digits: String = row[at + 1..]
+        .chars()
+        .skip_while(|c| *c == '_' || *c == '{')
+        .map_while(|c| match c {
+            '0'..='9' => Some(c),
+            '₀'..='₉' => char::from_digit(c as u32 - '₀' as u32, 10),
+            _ => None,
+        })
+        .collect();
+    digits.parse().ok()
+}
+
+/// Wheeled up into a display block laid out over more rows than the pane
+/// has, the cursor carried onto it shows its source, over another number
+/// of rows. The view stays on the same part of the block, three rows up,
+/// rather than jumping to wherever the row it was on falls in the source.
+#[test]
+fn wheel_up_into_a_tall_layout_keeps_the_view_on_it() {
+    let mut app = app_sized(&format!("intro\n\n{}\n\n{}", tall_math(30), lines("after", 3)), W, H);
+    draw(&mut app);
+    feed(&mut app, "G");
+    let mut screen = draw(&mut app);
+    let block = 2..=35;
+    while !block.contains(&app.buffer.cursor.line) {
+        let was = top_matrix_row(&screen);
+        screen = wheel(&mut app, true);
+        if block.contains(&app.buffer.cursor.line) {
+            let (was, now) = (was.expect("the layout on top"), top_matrix_row(&screen).expect("the source on top"));
+            assert_eq!(now, was - 3, "{screen:#?}");
+        }
+    }
+}
+

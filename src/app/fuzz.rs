@@ -238,6 +238,9 @@ fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<St
         // Where read-only mode's view stood before a key that scrolls it.
         let reading = app.view && !overlay && matches!(app.mode, Mode::Normal) && app.pending.is_clean();
         let before = if reading { reading_rows(&app) } else { None };
+        // A notch of the wheel in an editing mode: up (true) or down, and
+        // the frame before it.
+        let mut wheeled: Option<(bool, ratatui::buffer::Buffer)> = None;
         let ev: Option<KeyEvent> = if app.mode == Mode::SubstituteConfirm {
             let keys = ['y', 'n', 'a', 'q', 'l'];
             Some(KeyEvent::new(KeyCode::Char(keys[rng.below(keys.len())]), KeyModifiers::NONE))
@@ -294,6 +297,15 @@ fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<St
             let kind = kinds[rng.below(kinds.len())];
             let (c, r) = (rng.below(w as usize + 3) as u16, rng.below(h as usize + 3) as u16);
             trace.push(format!("<mouse {kind:?} {c},{r}>"));
+            let editing = matches!(app.mode, Mode::Normal | Mode::Insert | Mode::Visual | Mode::VisualLine);
+            let plain = !overlay && !app.view && !app.config.layout.typewriter && app.config.input.mouse;
+            if editing && plain && app.pending.is_clean() {
+                wheeled = match kind {
+                    MouseEventKind::ScrollUp => Some((true, term.backend().buffer().clone())),
+                    MouseEventKind::ScrollDown => Some((false, term.backend().buffer().clone())),
+                    _ => None,
+                };
+            }
             app.on_mouse(MouseEvent { kind, column: c, row: r, modifiers: KeyModifiers::NONE });
             app.sync_after_input();
             None
@@ -445,7 +457,36 @@ fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<St
                 }
             }
         }
+        let top = app.scroll_hint();
         term.draw(|f| crate::render::frame::render(f, &app)).unwrap();
+        // The wheel in an editing mode: up moves the view while it is not
+        // at the top of the file, and either way leaves the cursor in it.
+        if let Some((up, frame)) = wheeled {
+            let at = |what: &str| {
+                format!(
+                    "step {step}: wheel {}: {what}, top {top} -> {}, {w}x{h}, cursor {:?}, {} panes\ntext: {:?}",
+                    if up { "up" } else { "down" },
+                    app.scroll_hint(),
+                    app.buffer.cursor,
+                    app.layout.ids().len(),
+                    text(&app)
+                )
+            };
+            // A terminal too small to have text rows draws the same either
+            // way, and a pane in one may not have room for `scroll_off`.
+            let roomy = w >= 20 && h >= 10;
+            if roomy && up && top > 0 && *term.backend().buffer() == frame {
+                return Err(at("the view did not move"));
+            }
+            // The view the wheel set is the one drawn: the frame did not
+            // have to scroll on to find the cursor.
+            if roomy && app.scroll_hint() != top {
+                return Err(at("the frame moved the view"));
+            }
+            if !wheel_cursor_in_view(&app) {
+                return Err(at("the cursor is outside the view"));
+            }
+        }
         // Results come back between frames, as the event loop takes them:
         // every third step, all those asked for so far. By step, not by
         // time, so a seed replays the same frames.
@@ -490,6 +531,23 @@ fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<St
         return Err(format!("redoing everything did not restore the final text\nundo steps {n}\nwant {fin:?}\n got {:?}", text(&app)));
     }
     Ok(())
+}
+
+/// Whether the focused pane's last frame has the cursor in its view,
+/// `scroll_off` rows in from the edges that have more text past them.
+fn wheel_cursor_in_view(app: &App) -> bool {
+    let Some(rect) = app.layout.geometry(app.pane_area()).panes.iter().find(|(id, _)| *id == app.focus_pane).map(|p| p.1) else {
+        return true;
+    };
+    let lay = crate::render::layout::Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    let height = (lay.height as usize).max(1);
+    let pad = (app.config.editor.scroll_off as usize).min((height - 1) / 2);
+    let cache = app.cache.borrow();
+    let c = app.buffer.cursor;
+    let (top, row, total) = (app.scroll_hint(), cache.locate(c.line, c.col).0, cache.total_rows());
+    let lo = if top == 0 { 0 } else { top + pad };
+    let hi = top + height - 1 - pad;
+    lo <= row && (row <= hi || top + height >= total)
 }
 
 /// Read-only mode's view of the focused pane: the row it starts at and the
