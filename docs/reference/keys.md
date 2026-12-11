@@ -478,7 +478,9 @@ In Normal mode on the word under the cursor, in Visual on the selection.
   the source, with the cursor on the line that drew the row: a math row's
   own line, a diagram's opening fence, an embed's `![[…]]` line. Esc draws
   it again, the cursor on the same row. On a picture the cursor is a block
-  on its first column.
+  on its first column. `dd`, `yy`, `cc` and `>>` take the whole block,
+  tables included; `x`, `r`, `~`, `J` and `dw` are refused there (see
+  [Live preview](../live-preview.md#details)).
 
 - `gg`, `G`, `H`, `M`, `L`, `Ctrl-d`, `Ctrl-u`, `Ctrl-f` and `Ctrl-b` keep
   the cursor's column, as `j` and `k` do: on a shorter line it stops at the
