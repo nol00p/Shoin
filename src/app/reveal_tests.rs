@@ -222,6 +222,13 @@ fn a_line_motion_onto_a_hidden_character_moves_off_it_and_keeps_its_goal() {
 }
 
 #[test]
+fn a_line_motion_into_drawn_math_lands_on_it() {
+    let mut app = app_rendered("Math inline: $\\alpha + \\beta$ and\nThe line above it is long\n");
+    feed(&mut app, "j020lk");
+    assert_eq!(app.buffer.cursor.col, "Math inline: $".len(), "on the α + β, not past it");
+}
+
+#[test]
 fn reveal_cursor_moves_over_the_source() {
     let mut app = app_with("A **bold** word\n");
     assert_eq!(col_after(&mut app, "ll"), 2);
@@ -413,4 +420,35 @@ fn a_click_on_a_rendered_line_lands_on_drawn_text() {
     }
     assert_eq!((app.buffer.cursor.line, app.buffer.cursor.col), (0, 4));
     assert!(app.cursor_line_rendered());
+}
+
+#[test]
+fn esc_after_typing_bold_ends_on_its_last_letter() {
+    let mut app = app_rendered("x\n");
+    feed(&mut app, "A **bold** y");
+    for _ in 0..2 {
+        key(&mut app, KeyCode::Left);
+    }
+    esc(&mut app);
+    assert_eq!(app.buffer.line_text(0), "x **bold** y");
+    assert_eq!(app.buffer.cursor.col, "x **bol".len(), "on the d, not past the hidden `**`");
+}
+
+/// The cursor on a line drawn as something else (a laid-out display block,
+/// an embed, a table, a rule, an empty list item) in Normal mode: drawn
+/// somewhere on screen, and the motions still move. Where exactly is the
+/// blocks' track's (#217).
+#[test]
+fn the_cursor_on_a_drawn_block_line_draws_and_moves() {
+    let doc = "top\n![[nothere]]\n$$\nx^2\n$$\n| a | b |\n|---|---|\n| 1 | 2 |\n---\n- \n```\ncode\n```\nend\n";
+    let mut app = app_rendered(doc);
+    for line in 0..doc.lines().count() {
+        app.buffer.cursor = Cursor::new(line, 0);
+        app.sync_after_input();
+        let (_, caret) = draw(&mut app, 60, 20);
+        assert!(caret.is_some(), "line {line}");
+        feed(&mut app, "lhwb0$e");
+        let (_, caret) = draw(&mut app, 60, 20);
+        assert!(caret.is_some(), "line {line}");
+    }
 }

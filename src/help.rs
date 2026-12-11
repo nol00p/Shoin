@@ -526,7 +526,7 @@ shoin --print-config :: print the config in effect
 
 const BASICS: &str = "
 ## Shoin — a Markdown editor with live preview
-> The line the cursor is on shows its raw Markdown; every other line shows the result, markers hidden. Editing is modal, with Vim's keys.
+> Every line shows the result, markers hidden; the line you edit shows its raw Markdown in Insert mode, and a Visual selection its lines (:set reveal cursor keeps the cursor's line raw always). Editing is modal, with Vim's keys.
 
 ## Modes
 Normal :: move around and run operators

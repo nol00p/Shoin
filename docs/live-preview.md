@@ -4,20 +4,29 @@
   <img src="media/formatting.gif" alt="The cursor's line showing raw Markdown while the lines around it are rendered, and a table lining itself up on Esc" width="800">
 </p>
 
-The line under the cursor shows its raw Markdown. Every other line shows the
-finished text, with the markers hidden and the styling applied. You always
-edit exactly what is in the file, and always read what it will become.
+Every line shows the finished text, with the markers hidden and the styling
+applied. The Markdown source shows where you edit: on the cursor's line in
+Insert mode, and on the lines a Visual selection touches. You always read
+what the file will become, and always type into exactly what is in it.
 
 ```
-  ▍A finished paragraph with bold text and a link.        ← concealed
+  ▍A finished paragraph with bold text and a link.
   ▍
-  ▍This is the line I am **editing** right now.           ← raw, cursor here
+  ▍This is the line I am **editing** right now.           ← Insert mode
   ▍
-  ▍ Another finished line with inline code.              ← concealed
+  ▍ Another finished line with inline code.
 ```
 
-> The active line is always rendered 1:1 with its source.
-> Every other line may conceal its markup.
+In Normal mode the cursor moves over the text as you see it. `h` and `l`
+step over hidden markers, `w`, `b` and `e` skip a word that is all markers
+or a link's address, and `0` and `$` land on the first and last character
+drawn, past a heading's `#`s, a bullet or a quote bar. Inline math is one
+place to stand on. `i`, `a`, `o` and the other Insert keys show the line's
+source. `gf` and `gx` follow a link from its text.
+
+To keep the cursor's line raw in every mode, as earlier versions did, set
+`layout.reveal = "cursor"`, or type `:set reveal cursor`. `:set reveal`
+alone switches between the two.
 
 ## What gets rendered
 
@@ -45,7 +54,11 @@ configured local renderer. See [Mermaid](mermaid.md) for setup and examples.
   a split, a measure change or a Mermaid preview. In typewriter mode the
   view follows the cursor’s configured position instead.
 - In Visual mode the whole selection renders raw, so you never operate on
-  markers you can't see.
+  markers you can't see. So does the line `:s///c` asks about.
+- A search that lands in hidden text, such as a link's address or a `**`,
+  shows that line's source until the cursor leaves the line.
+- A `j` or `k` that lands on a hidden character moves to the next one that
+  is drawn, and keeps its column for the next line.
 - An `![[embed]]` on the cursor's line also shows its raw source, which is why
   embedded text can't be edited by accident. See [Notes](notes.md).
 - A display math block counts as one line here: the cursor on any of its
@@ -80,4 +93,4 @@ configured local renderer. See [Mermaid](mermaid.md) for setup and examples.
 - To see every line concealed, the cursor's too, open the page read-only:
   `shoin -R` or `:view`. `shoin -p` prints that same view to the terminal.
   See [Reading](reading.md).
-- Why the rule is "the cursor's line is raw": [Design notes](design.md#the-cursors-line-is-always-raw).
+- Why the source shows only where you edit: [Design notes](design.md#the-source-shows-where-you-edit).
