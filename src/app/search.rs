@@ -566,26 +566,53 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn search_highlights(&self, doc: &BufferState, line: usize, text: &str) -> Vec<Range<usize>> {
-        let Some(search) = &self.search else { return Vec::new() };
+        self.search_highlights_in(doc, line, text, std::iter::once(0..usize::MAX)).1
+    }
+
+    /// Keep the same line and document scans for navigation-independent
+    /// highlighting. Report whether the line has matches and copy only the
+    /// parts that intersect the ordered, disjoint source windows.
+    pub(crate) fn search_highlights_in(
+        &self, doc: &BufferState, line: usize, text: &str, windows: impl Iterator<Item = Range<usize>>,
+    ) -> (bool, Vec<Range<usize>>) {
+        let Some(search) = &self.search else { return (false, Vec::new()) };
+        let within = |matches: &[Range<usize>], origin: usize, len: usize| {
+            let has_matches = matches.first().is_some_and(|m| m.start < origin + len);
+            if !has_matches {
+                return (false, Vec::new());
+            }
+            let mut found = Vec::new();
+            for window in windows.filter(|w| !w.is_empty()) {
+                if len == usize::MAX && window == (0..usize::MAX) {
+                    // Preserve the unbounded single-line query's empty matches.
+                    found.extend_from_slice(matches);
+                    break;
+                }
+                let start = origin + window.start.min(len);
+                let end = origin + window.end.min(len);
+                let first = matches.partition_point(|m| m.end <= start);
+                found.extend(matches[first..].iter().take_while(|m| m.start < end)
+                    .map(|m| m.start.max(start) - origin..m.end.min(end) - origin));
+            }
+            (true, found)
+        };
         if !search.compiled.multiline {
             let mut cache = search.matches.borrow_mut();
             let entry = search.doc_matches(&mut cache, doc);
             if entry.lines.len() >= CACHED_LINES && !entry.lines.contains_key(&line) {
                 entry.lines.clear();
             }
-            return entry.lines.entry(line)
-                .or_insert_with(|| search.compiled.char_ranges(text, Some(Instant::now() + HIGHLIGHT_BUDGET)))
-                .clone();
+            let matches = entry.lines.entry(line)
+                .or_insert_with(|| search.compiled.char_ranges(text, Some(Instant::now() + HIGHLIGHT_BUDGET)));
+            return within(matches, 0, usize::MAX);
         }
-        let rope = &doc.buffer.rope;
-        let first = rope.line_to_char(line);
-        let end = first + doc.buffer.line_len(line);
+        let first = doc.buffer.rope.line_to_char(line);
+        let len = doc.buffer.line_len(line);
         search.with_whole(doc, line, |matches| {
-            matches[matches.partition_point(|m| m.end <= first)..].iter()
-                .take_while(|m| m.start < end)
-                .map(|m| m.start.saturating_sub(first)..m.end.min(end) - first)
-                .collect()
+            let at = matches.partition_point(|m| m.end <= first);
+            within(&matches[at..], first, len)
         })
     }
 
