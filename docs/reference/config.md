@@ -23,6 +23,7 @@ focus             = "off"
 numbers           = "off"
 conceal           = true
 stable_gutter     = true
+reveal            = "insert"
 
 [status]
 enabled   = true

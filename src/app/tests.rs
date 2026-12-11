@@ -8014,7 +8014,7 @@ fn mermaid_preview_replaces_the_fence_and_reveals_current_source() {
     let executable = std::env::temp_dir().join(format!("shoin-mermaid-preview-{}", std::process::id()));
     std::fs::write(&executable, "#!/bin/sh\nprintf 'diagram row\\n'\n").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut config = crate::config::Config::default();
+    let mut config = crate::test_support::legacy_config();
     config.layout.conceal = true;
     config.markdown.mermaid_renderer = Some(executable.to_string_lossy().into_owned());
     let mut app = crate::test_support::app_with_config(
@@ -8360,7 +8360,7 @@ fn doc_index(app: &App, name: &str) -> usize {
 #[test]
 fn a_file_opened_on_a_block_shows_its_source_on_the_first_frame() {
     let path = math_file("first.md", "$$\nx\n$$\nAfter\n");
-    let mut app = App::new(Config::default(), Some(path), None).unwrap();
+    let mut app = App::new(crate::test_support::legacy_config(), Some(path), None).unwrap();
     assert_eq!((app.active.start, app.active.end), (0, 2), "widened at startup");
     let screen = screen_of(&mut app, 60, 20);
     assert!(math_rows(&app, 0).is_empty(), "raw, not laid out");
@@ -8609,7 +8609,7 @@ fn html_export_refuses_a_source_renamed_to_the_destination() {
 /// document to conceal the body and closer until the next input.
 #[test]
 fn a_config_reload_that_enables_math_widens_the_active_set() {
-    let mut cfg = Config::default();
+    let mut cfg = crate::test_support::legacy_config();
     cfg.markdown.math = false;
     let mut app = app_with_config(MATH_DOC, cfg);
     app.buffer.cursor = Cursor::new(2, 0);
@@ -8617,7 +8617,7 @@ fn a_config_reload_that_enables_math_widens_the_active_set() {
     assert_eq!((app.active.start, app.active.end), (2, 2), "math off: one line");
 
     let conf = two_files().join("shoin.conf");
-    std::fs::write(&conf, "[markdown]\nmath = true\n").unwrap();
+    std::fs::write(&conf, "[markdown]\nmath = true\n[layout]\nreveal = \"cursor\"\n").unwrap();
     app.watcher = ConfigWatcher::new(Some(conf)).unwrap();
     app.reload_config();
     app.refresh_blocks(); // what the event loop does before the frame
@@ -10374,7 +10374,7 @@ fn replace_with_the_tab_key_without_expand_tab_as_neovim() {
 /// many characters with one break.
 #[test]
 fn replace_with_enter_splits_the_line_as_neovim() {
-    let mut misses = nv_misses(Config::default, "    abc  def\nxyz\n", &[
+    let mut misses = nv_misses(crate::test_support::legacy_config, "    abc  def\nxyz\n", &[
         ("r\r", "\nabc  def\nxyz\n", (1, 0), Some((2, 0)), None),
         ("lr\r", " \n abc  def\nxyz\n", (1, 0), Some((2, 0)), None),
         ("2lr\r", "  \n  abc  def\nxyz\n", (1, 1), Some((2, 1)), None),
@@ -10410,7 +10410,7 @@ fn replace_with_enter_splits_the_line_as_neovim() {
         ("jlr\ru\u{12}", "    abc  def\nx\nz\n", (1, 0), Some((2, 0)), None),
         ("6l2r\ru\u{12}", "    ab\n    def\nxyz\n", (0, 5), Some((1, 5)), None),
     ]);
-    misses.extend(nv_misses(Config::default, "- item one\n\t\tabc\n", &[
+    misses.extend(nv_misses(crate::test_support::legacy_config, "- item one\n\t\tabc\n", &[
         ("4lr\r", "- it\nm one\n\t\tabc\n", (1, 0), Some((2, 0)), None),
         ("2lr\r", "- \ntem one\n\t\tabc\n", (1, 0), Some((2, 0)), None),
         ("r\r", "\nitem one\n\t\tabc\n", (1, 0), Some((2, 0)), None),
@@ -10419,7 +10419,7 @@ fn replace_with_enter_splits_the_line_as_neovim() {
         ("j3lr\r", "- item one\n\t\ta\n        c\n", (2, 7), Some((2, 7)), None),
     ]));
     let noet = || {
-        let mut cfg = Config::default();
+        let mut cfg = crate::test_support::legacy_config();
         cfg.editor.expand_tab = false;
         cfg
     };
@@ -10469,13 +10469,13 @@ fn replace_with_enter_splits_the_line_as_neovim() {
     ]));
     // Visual `r` then Enter: Neovim writes carriage returns, which Shoin
     // would read as line breaks; it changes nothing (and keeps Visual).
-    let mut app = nv_keys(Config::default(), "    abc  def\nxyz\n", "4lvlr\r");
+    let mut app = nv_keys(crate::test_support::legacy_config(), "    abc  def\nxyz\n", "4lvlr\r");
     assert_eq!(app.buffer.rope.to_string(), "    abc  def\nxyz\n");
     assert_eq!(app.mode, Mode::Visual);
     feed(&mut app, "d");
     assert_eq!(app.buffer.rope.to_string(), "    c  def\nxyz\n", "the selection still works");
     let noai = || {
-        let mut cfg = Config::default();
+        let mut cfg = crate::test_support::legacy_config();
         cfg.editor.auto_indent = false;
         cfg
     };

@@ -287,12 +287,15 @@ fn categories() -> Vec<Category> {
 }
 
 /// A page with its value lists filled in from `values`, so help names what
-/// `{focus}`, `{number}`, `{align}`, `{embed}`,
+/// `{focus}`, `{number}`, `{reveal}`, `{align}`, `{embed}`,
 /// `{export}` and `{options}`, every `:set` option.
 fn fill(page: &str) -> String {
-    use crate::values::{dot_list, ALIGN_VALUES, EMBED_VALUES, EXPORT_VALUES, FOCUS_VALUES, NUMBER_VALUES, OPTIONS};
+    use crate::values::{
+        dot_list, ALIGN_VALUES, EMBED_VALUES, EXPORT_VALUES, FOCUS_VALUES, NUMBER_VALUES, OPTIONS, REVEAL_VALUES,
+    };
     let options: Vec<&str> = OPTIONS.iter().map(|(name, _)| *name).collect();
     page.replace("{focus}", &dot_list(FOCUS_VALUES))
+        .replace("{reveal}", &dot_list(REVEAL_VALUES))
         .replace("{number}", &dot_list(NUMBER_VALUES))
         .replace("{align}", &dot_list(ALIGN_VALUES))
         .replace("{embed}", &dot_list(EMBED_VALUES))
@@ -780,6 +783,7 @@ const VIEW: &str = "
 :set measure :set width :: 8–65535. Default 72. Text width in columns
 :set mouse :: on / off. Default on. Capture mouse clicks, drags and scrolling
 :set numbers :set number :set nu :: {number}. Default off. Bare toggles off and back
+:set reveal :: {reveal}. Default insert. Bare toggles. When the cursor's line shows its source: in Insert only, or always
 :set tab_width :set ts :: 1–16. Default 4. A tab stop every N cells on screen; the columns a tab counts in an indent. Changes reclassify open documents
 :set typewriter :set tw :: on / off. Default off. Keep the cursor line at a fixed height
 

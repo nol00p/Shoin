@@ -56,6 +56,11 @@ pub struct LayoutConfig {
     /// markup (emphasis, code spans, links, math) moves nothing, even at the
     /// start of the line. See `ConcealMap::leading_shift`.
     pub stable_gutter: bool,
+    /// When the cursor's line shows its Markdown source: `insert` (in Insert
+    /// mode only; Normal mode draws it rendered, as every other line) or
+    /// `cursor` (in every mode). Visual modes and `:s///c` show the source of
+    /// the lines they touch either way. `:set reveal` changes it live.
+    pub reveal: String,
 }
 
 impl Default for LayoutConfig {
@@ -75,6 +80,7 @@ impl Default for LayoutConfig {
             numbers: "off".into(),
             conceal: true,
             stable_gutter: true,
+            reveal: "insert".into(),
         }
     }
 }

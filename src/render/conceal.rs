@@ -91,7 +91,7 @@ pub struct ConcealCtx<'a> {
 
 /// Built per visible, NON-ACTIVE line. Active lines have no map at all —
 /// `screen_col` is the identity for them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ConcealMap {
     /// Sorted by start, non-overlapping. Enforced by `build`, asserted in tests.
     pub ops: Vec<Conceal>,
@@ -263,6 +263,46 @@ impl ConcealMap {
             src += 1;
         }
         src
+    }
+
+    /// Whether the cursor may rest on source column `col` of this line drawn
+    /// concealed: a character drawn as itself, or the first source column of
+    /// inline text drawn in place of its source (math, an escape), which
+    /// stands for all of it. Hidden markers and block markers drawn as
+    /// glyphs (a bullet, a quote bar, an indent guide) are not places to
+    /// rest: the cursor moves over the text, as it is seen.
+    pub fn rests_on(&self, col: usize) -> bool {
+        let i = self.ops.partition_point(|op| op.range().end <= col);
+        match self.ops.get(i) {
+            Some(op) if op.range().start <= col => {
+                matches!(op, Conceal::Replace { range, .. } if range.start == col)
+                    && self.origins[i] == Origin::Inline
+            }
+            _ => true,
+        }
+    }
+
+    /// The index in the drawn (concealed) text of the character source column
+    /// `col` is drawn as: the start of what a replaced range draws, or, for a
+    /// hidden one, the character drawn after it. Past the end, as far past
+    /// the drawn text, so a line's end maps to the drawn line's end.
+    pub fn display_index(&self, col: usize) -> usize {
+        let (mut disp, mut src) = (0usize, 0usize);
+        for op in &self.ops {
+            let r = op.range();
+            if col < r.start {
+                break;
+            }
+            disp += r.start - src;
+            if col < r.end {
+                return disp;
+            }
+            if let Conceal::Replace { text, .. } = op {
+                disp += text.chars().count();
+            }
+            src = r.end;
+        }
+        disp + col.saturating_sub(src)
     }
 
     /// Apply the map to a source line and its SOURCE-indexed styled spans,

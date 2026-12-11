@@ -107,12 +107,14 @@ Settings changed with `:set` apply to the current session.
 | `hints` |  | on / off | on | show the key-hint bar |
 | `focus` |  | off / paragraph / sentence | off | dim text outside the focus |
 | `numbers` | `number` `nu` | off / relative / absolute | off | set the line-number gutter |
+| `reveal` |  | insert / cursor | insert | show the cursor's line as source in Insert only, or in every mode |
 | `align` |  | left / center / right / justified | left | align the text inside the column |
 | `embed` |  | none / short / rec / full | none | choose how embedded files expand |
 
 Use a space or `=` before a value, as in `:set ts 4`. With no value,
 numeric options show the current value. `align` and `focus` cycle.
-`embed` and `numbers` toggle off and back. Boolean options toggle.
+`embed` and `numbers` toggle off and back. `reveal` toggles between its
+two values. Boolean options toggle.
 
 ## Config and help
 

@@ -541,13 +541,19 @@ fn render_pane(
     let row_start = vr.map(|r| r.start_col).unwrap_or(0);
     let row_end = vr.map(|r| r.end_col).unwrap_or(0);
     let hang = vr.map(|r| hang_x(app, &cache, &lay, &r)).unwrap_or(0);
-    // The cursor line is drawn raw, so the chars the loop drew it from are its
-    // source; it was drawn whenever its row is on screen, as it is here.
+    // The chars the loop drew the cursor's line from: its source when it is
+    // shown raw, its drawn text when Normal mode renders it
+    // (`App::cursor_line_rendered`), which `locate` counted the offset in.
+    // It was drawn whenever its row is on screen, as it is here.
     let collected: Vec<char>;
     let line_text: &[char] = match &cursor_chars {
         Some(shown) => &shown.chars,
         None => {
-            collected = doc.buffer.line_text(cursor.line).chars().collect();
+            let source = doc.buffer.line_text(cursor.line);
+            collected = match cache.entry(cursor.line).filter(|_| cache.is_concealed(cursor.line)) {
+                Some(entry) => entry.cmap.display_text(&source).chars().collect(),
+                None => source.chars().collect(),
+            };
             &collected
         }
     };
@@ -557,8 +563,7 @@ fn render_pane(
 
     // The same alignment the render loop drew this row with, so the caret
     // lands where the text actually is under `Center`/`Right`/`Justified`.
-    // The active line is always shown raw (never concealed), so `line_text`
-    // above is exactly what that loop windowed for this row.
+    // `line_text` above is exactly what that loop windowed for this row.
     let table = matches!(doc.blocks.kinds.get(cursor.line), Some(BlockKind::Table));
     let fenced = in_fence(&cache, cursor.line);
     let is_last_row = row_end >= line_text.len();

@@ -281,6 +281,9 @@ pub struct App {
     /// the Mermaid fence holding the hit shows its source, so the hit can be
     /// seen and highlighted, as in edit mode.
     pub(super) search_landing: Option<SearchLanding>,
+    /// The line a search hit in hidden text revealed in edit mode
+    /// (`App::reveal_search_hit`), while the cursor stays on it.
+    revealed: Option<reveal::Revealed>,
     /// A read-only motion moved the view this input, already within the
     /// text: `sync_after_input` has nothing left to clamp.
     reading_clamped: bool,
@@ -543,6 +546,7 @@ struct DotMark {
 }
 
 pub use search::Search;
+pub use reveal::Reveal;
 
 /// An emphasis span the bold and italic toggles can strip, in char indexes
 /// into the rope (`inline::InlineSpan` counts from the start of its line).
@@ -913,6 +917,9 @@ mod visual;
 mod insert;
 mod prompts;
 mod search;
+mod reveal;
+#[cfg(test)]
+mod reveal_tests;
 mod substitute;
 #[cfg(test)]
 mod substitute_tests;
@@ -996,6 +1003,7 @@ impl App {
             edit_offered: false,
             reading: HashMap::new(),
             search_landing: None,
+            revealed: None,
             reading_clamped: false,
             goal_kept: false,
             embed_mode: crate::transclude::Mode::parse(&config.transclude.embed)
@@ -1456,6 +1464,7 @@ impl App {
         }
         self.keep_cursor_out_of_folds();
         self.settle_search_landing();
+        self.settle_reveal();
         // `active_set` reads the block kinds, which an edit has just left
         // behind the text. Brought up to date here (a no-op at an unchanged
         // revision) rather than only before the next frame.
@@ -1536,8 +1545,12 @@ impl App {
         // as Neovim's, where an operator's range ends (`v4ld` takes it).
         let visual = matches!(self.mode, Mode::Visual | Mode::VisualLine);
         let to_break = visual && matches!(m, Motion::Right);
+        if self.rendered_move(m, count) {
+            return;
+        }
         if let Some(res) = motion::resolve(&self.buffer, m, count, page, to_break, self.config.editor.tab_width) {
             self.buffer.cursor = res.target;
+            self.rest_after_move(m);
             self.visual_goal_on_break();
             self.visual_onto_line_break();
             // Read-only shows a line jump's line from its first row: the
