@@ -47,3 +47,192 @@ impl App {
         }
     }
 }
+
+/// What a Normal-mode command does on drawn blocks ([`App::drawn_block_command`]).
+enum OnBlock {
+    /// Run the operator over whole lines `.0..=.1`, from `.2`.
+    Lines(Operator, usize, usize, Cursor),
+    /// A characterwise edit of what is drawn: refused.
+    Refuse,
+    /// Paste linewise from this cursor (after or before its line).
+    Paste(Cursor),
+    /// A line motion with nowhere to go: nothing happens.
+    Nothing,
+    /// Not about a drawn block: the command runs as on the text.
+    Pass,
+}
+
+/// The message for an edit a drawn block refuses.
+const REFUSED: &str = "drawn block — press i to edit";
+
+impl App {
+    /// A Normal-mode edit with the cursor on, or a line motion reaching, a
+    /// drawn block (laid-out math, a Mermaid diagram, an expanded embed, a
+    /// table) while its line is rendered: what is seen is one unit.
+    /// Linewise operators (`dd`, `yy`, `cc`, `D`, `C`, `S`, `>>`, a `d`/`y`/`c`
+    /// over lines) take its source lines whole, delimiters included, and a
+    /// linewise `p`/`P` goes after or before it. Characterwise edits are
+    /// refused with a flash, the text untouched. True when the command was
+    /// handled here; a paste only has its cursor moved and runs after.
+    pub(super) fn drawn_block_command(&mut self, action: &Action, count: usize) -> bool {
+        if self.view || self.mode != Mode::Normal || !edits_text(action) || !self.cursor_line_rendered() {
+            return false;
+        }
+        self.refresh_blocks();
+        let cursor = self.buffer.cursor;
+        // What needs `&mut self` is found before the rows are borrowed.
+        let object = match action {
+            Action::Operator { target: Target::Object { key, around }, .. } => self.object_bounds(*key, *around),
+            _ => None,
+        };
+        self.buffer.cursor = cursor;
+        let linewise_register = match action {
+            Action::PasteAfter | Action::PasteBefore => {
+                let named = self.pending_register;
+                let linewise = self.take_register().map(|r| r.linewise);
+                self.pending_register = named;
+                linewise
+            }
+            _ => None,
+        };
+        let target = match action {
+            Action::Operator { target: Target::Motion(m), .. } if !matches!(m, Motion::Up | Motion::Down) => {
+                let m = self.resolve_screen_motion(*m);
+                motion::resolve(&self.buffer, m, count, self.viewport_height(), true, self.config.editor.tab_width)
+            }
+            _ => None,
+        };
+        let area = Rect::new(0, 0, self.term_size.0, self.term_size.1);
+        let last = self.buffer.last_line();
+        let plan = frame::with_drawn_units(self, area, |unit| {
+            let of = |line: usize| unit(line).unwrap_or(line..line + 1);
+            let here = unit(cursor.line);
+            // `n` units past `from` downwards or upwards, and whether a block
+            // was among them; `None` when there are not that many.
+            let step = |from: Range<usize>, n: usize, down: bool, clamp: bool| {
+                let mut range = from;
+                let mut touched = here.is_some();
+                for _ in 0..n {
+                    let next = if down {
+                        (range.end <= last).then(|| of(range.end))
+                    } else {
+                        range.start.checked_sub(1).map(of)
+                    };
+                    let Some(next) = next else {
+                        if clamp { break }
+                        return None;
+                    };
+                    touched |= unit(next.start).is_some();
+                    range = range.start.min(next.start)..range.end.max(next.end);
+                }
+                Some((range, touched))
+            };
+            let lines = |op: Operator, (range, touched): (Range<usize>, bool)| {
+                if !touched {
+                    return OnBlock::Pass;
+                }
+                if matches!(op, Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase) {
+                    return OnBlock::Refuse;
+                }
+                // A yank leaves the cursor where it was when the range starts
+                // with the cursor's own block or line, as `yy` and `yj` do.
+                let start = if of(cursor.line).start == range.start { cursor } else { Cursor::new(range.start, 0) };
+                OnBlock::Lines(op, range.start, range.end - 1, start)
+            };
+            match *action {
+                Action::Operator { op, target: Target::Line } => lines(op, step(of(cursor.line), count - 1, true, true).unwrap()),
+                Action::Operator { op, target: Target::Motion(m @ (Motion::Up | Motion::Down)) } => {
+                    match step(of(cursor.line), count, m == Motion::Down, false) {
+                        Some(found) => lines(op, found),
+                        None if here.is_some() => OnBlock::Nothing,
+                        None => OnBlock::Pass,
+                    }
+                }
+                Action::Operator { op, target: Target::Motion(_) } => match target {
+                    Some(res) if !of(cursor.line).contains(&res.target.line) => {
+                        let linewise = res.kind == motion::MotionKind::Linewise;
+                        if here.is_none() && !(linewise && unit(res.target.line).is_some()) {
+                            return OnBlock::Pass;
+                        }
+                        let (lo, hi) = (cursor.line.min(res.target.line), cursor.line.max(res.target.line));
+                        lines(op, (of(lo).start..of(hi).end, true))
+                    }
+                    _ if here.is_some() => OnBlock::Refuse,
+                    _ => OnBlock::Pass,
+                },
+                Action::Operator { op, target: Target::Object { .. } } if here.is_some() => match object {
+                    Some((first, last, linewise)) if linewise || first.line != last.line => {
+                        lines(op, (of(first.line).start..of(last.line).end, true))
+                    }
+                    _ => OnBlock::Refuse,
+                },
+                _ if here.is_none() => OnBlock::Pass,
+                Action::DeleteToEol => lines(Operator::Delete, step(of(cursor.line), count - 1, true, true).unwrap()),
+                Action::ChangeToEol => lines(Operator::Change, step(of(cursor.line), count - 1, true, true).unwrap()),
+                Action::YankLine => lines(Operator::Yank, step(of(cursor.line), count - 1, true, true).unwrap()),
+                Action::PasteAfter | Action::PasteBefore => match (linewise_register, here.clone()) {
+                    (Some(true), Some(block)) => {
+                        let line = if *action == Action::PasteAfter { block.end - 1 } else { block.start };
+                        OnBlock::Paste(Cursor::new(line, 0))
+                    }
+                    (None, _) => OnBlock::Pass,
+                    _ => OnBlock::Refuse,
+                },
+                Action::Operator { .. } => OnBlock::Pass,
+                _ => OnBlock::Refuse,
+            }
+        });
+        match plan.unwrap_or(OnBlock::Pass) {
+            OnBlock::Pass => false,
+            OnBlock::Nothing => true,
+            OnBlock::Refuse => {
+                self.notify(REFUSED, FlashKind::Info);
+                true
+            }
+            OnBlock::Paste(at) => {
+                // The paste itself runs as on the text, from the block's edge.
+                self.buffer.cursor = at;
+                false
+            }
+            OnBlock::Lines(op, first, last, start) => {
+                if op != Operator::Yank {
+                    self.forget_reading();
+                }
+                self.operate_linewise(op, first, last, start);
+                true
+            }
+        }
+    }
+}
+
+/// Whether `action` may change the text under the cursor in Normal mode: the
+/// commands [`App::drawn_block_command`] looks at. Insert entries are not
+/// among them: they show the block's source ([`App::prepare_drawn_edit`]).
+fn edits_text(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Operator { .. }
+            | Action::DeleteChar
+            | Action::DeleteCharBack
+            | Action::DeleteToEol
+            | Action::ChangeToEol
+            | Action::YankLine
+            | Action::ReplaceChar(_)
+            | Action::JoinLines
+            | Action::ToggleCase
+            | Action::PasteAfter
+            | Action::PasteBefore
+            | Action::ToggleBold
+            | Action::ToggleItalic
+            | Action::ToggleHighlight
+            | Action::ToggleCode
+            | Action::ToggleTask
+            | Action::InsertLink
+            | Action::SetHeading(_)
+            | Action::ClearHeading
+            | Action::ListShift { .. }
+            | Action::FixList
+            | Action::ListItemMove { .. }
+            | Action::MoveLines { .. }
+    )
+}

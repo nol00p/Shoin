@@ -1662,6 +1662,11 @@ impl App {
             self.pending_register = None;
             return;
         }
+        // A drawn block is one unit to Normal-mode edits (`drawn_blocks.rs`).
+        if self.drawn_block_command(&cmd.action, count) {
+            self.pending_register = None;
+            return;
+        }
 
         let window = ends_command(&cmd.action);
         match cmd.action {

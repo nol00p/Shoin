@@ -311,4 +311,207 @@ esac
             }
         }
     }
+
+    #[test]
+    fn mermaid_and_embed_blocks_are_one_unit() {
+        let fixture = Fixture::new();
+        let stub = fixture.0.join("renderer");
+        std::fs::write(&stub, "#!/bin/sh\ncat >/dev/null\nprintf 'text diagram 1\\ntext diagram 2\\n'\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut config = config();
+        config.markdown.mermaid_renderer = Some(stub.to_string_lossy().into_owned());
+        let source = "before\n\n```mermaid\ngraph TD\nA-->B\n```\nafter\n";
+        let mut app = fixture.app(source, config);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !draw(&mut app).1.iter().any(|row| row.contains("text diagram 2")) {
+            assert!(Instant::now() < deadline);
+            if !app.poll_mermaid() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        feed(&mut app, "3j");
+        on(&mut app, "text diagram 2");
+        for keys in ["x", "rq", "~", "J", "dw"] {
+            feed(&mut app, keys);
+            assert_eq!(app.buffer.rope.to_string(), source, "{keys}");
+            assert_eq!(app.mode, Mode::Normal);
+            assert!(flash(&app).contains("drawn block"), "{}", flash(&app));
+        }
+        feed(&mut app, "dd");
+        assert_eq!(app.buffer.rope.to_string(), "before\n\nafter\n");
+        feed(&mut app, "u");
+        assert_eq!(app.buffer.rope.to_string(), source);
+
+        std::fs::write(fixture.0.join("frag.md"), "fragment one\nfragment two\n").unwrap();
+        let source = "before\n\n![[frag]]\nafter\n";
+        let mut app = fixture.app(source, self::config());
+        app.embed_mode = crate::transclude::Mode::Short;
+        feed(&mut app, "4j");
+        on(&mut app, "fragment two");
+        feed(&mut app, "x");
+        assert_eq!(app.buffer.rope.to_string(), source);
+        assert!(flash(&app).contains("drawn block"), "{}", flash(&app));
+        feed(&mut app, "dd");
+        assert_eq!(app.buffer.rope.to_string(), "before\n\nafter\n");
+    }
+}
+
+// What you see on a drawn block is one unit (#217, agreed 2026-12-11):
+// linewise operators take all of its source lines, characterwise ones and
+// single-character edits are refused with a flash.
+
+const TWO_BLOCKS: &str = "top\n$$\n\\frac{a}{b}\n$$\nmid\n$$\n\\frac{c}{d}\n$$\nend";
+
+fn flash(app: &App) -> String {
+    app.flash.as_ref().and_then(|f| f.text.clone()).unwrap_or_default()
+}
+
+fn text(app: &App) -> String {
+    app.buffer.rope.to_string()
+}
+
+fn register(app: &App) -> (String, bool) {
+    app.registers.get(&'"').map(|r| (r.text.clone(), r.linewise)).unwrap_or_default()
+}
+
+#[test]
+fn character_edits_on_a_drawn_row_are_refused() {
+    for keys in ["x", "X", "rz", "~", "J", "dw", "cw", "yw", "dl", "d$", "ciw", "gUU", "3x", ">w"] {
+        let mut app = app(MATRIX);
+        feed(&mut app, "3j");
+        on(&mut app, "c  d");
+        feed(&mut app, keys);
+        assert_eq!(text(&app), MATRIX, "{keys}");
+        assert_eq!(app.mode, Mode::Normal, "{keys}");
+        assert!(flash(&app).contains("drawn block — press i to edit"), "{keys}: {}", flash(&app));
+        // Still drawn, the cursor on the row it was on.
+        on(&mut app, "c  d");
+    }
+}
+
+#[test]
+fn dd_on_a_drawn_row_deletes_the_whole_block_in_one_undo_step() {
+    let mut app = app(MATRIX);
+    feed(&mut app, "3j");
+    on(&mut app, "c  d");
+    feed(&mut app, "dd");
+    assert_eq!(text(&app), "before\n\nafter");
+    let (reg, linewise) = register(&app);
+    assert!(linewise);
+    assert_eq!(reg, "$$\n\\begin{pmatrix}\na & b \\\\\nc & d \\\\\ne & f\n\\end{pmatrix}\n$$\n");
+    feed(&mut app, "u");
+    assert_eq!(text(&app), MATRIX);
+    // `p` on the line above puts it back whole.
+    feed(&mut app, "gg3jddkp");
+    assert_eq!(text(&app), MATRIX);
+}
+
+#[test]
+fn dot_repeats_a_block_delete_and_counts_take_units() {
+    let mut app = app(TWO_BLOCKS);
+    feed(&mut app, "jdd");
+    assert_eq!(text(&app), "top\nmid\n$$\n\\frac{c}{d}\n$$\nend");
+    assert_eq!(app.buffer.cursor.line, 1);
+    feed(&mut app, "j.");
+    assert_eq!(text(&app), "top\nmid\nend");
+    feed(&mut app, "u");
+    assert_eq!(text(&app), "top\nmid\n$$\n\\frac{c}{d}\n$$\nend");
+
+    // `2dd` is the block and the line after it.
+    let mut app = self::app(TWO_BLOCKS);
+    feed(&mut app, "j2dd");
+    assert_eq!(text(&app), "top\n$$\n\\frac{c}{d}\n$$\nend");
+    // `3dd` from `top`: a line, a block, a line.
+    let mut app = self::app(TWO_BLOCKS);
+    feed(&mut app, "3dd");
+    assert_eq!(text(&app), "$$\n\\frac{c}{d}\n$$\nend");
+}
+
+#[test]
+fn yy_and_p_copy_the_whole_block() {
+    let mut app = app(TWO_BLOCKS);
+    feed(&mut app, "jyy");
+    assert_eq!(text(&app), TWO_BLOCKS);
+    assert_eq!(register(&app), ("$$\n\\frac{a}{b}\n$$\n".into(), true));
+    // `p` on a drawn row puts it after the block, `P` before it.
+    feed(&mut app, "p");
+    assert_eq!(text(&app), "top\n$$\n\\frac{a}{b}\n$$\n$$\n\\frac{a}{b}\n$$\nmid\n$$\n\\frac{c}{d}\n$$\nend");
+    feed(&mut app, "u");
+    feed(&mut app, "Gk");
+    feed(&mut app, "P");
+    assert_eq!(text(&app), "top\n$$\n\\frac{a}{b}\n$$\nmid\n$$\n\\frac{a}{b}\n$$\n$$\n\\frac{c}{d}\n$$\nend");
+    // A characterwise register would go into hidden source: refused.
+    let mut app = self::app(TWO_BLOCKS);
+    feed(&mut app, "ywjp");
+    assert_eq!(text(&app), TWO_BLOCKS);
+    assert!(flash(&app).contains("drawn block"), "{}", flash(&app));
+}
+
+#[test]
+fn cc_c_and_d_take_the_whole_block() {
+    for (keys, mode) in [("cc", Mode::Insert), ("C", Mode::Insert), ("D", Mode::Normal)] {
+        let mut app = app(TWO_BLOCKS);
+        feed(&mut app, "j");
+        feed(&mut app, keys);
+        assert_eq!(app.mode, mode, "{keys}");
+        let want = if mode == Mode::Insert {
+            "top\n\nmid\n$$\n\\frac{c}{d}\n$$\nend"
+        } else {
+            "top\nmid\n$$\n\\frac{c}{d}\n$$\nend"
+        };
+        assert_eq!(text(&app), want, "{keys}");
+        assert_eq!(register(&app), ("$$\n\\frac{a}{b}\n$$\n".into(), true), "{keys}");
+    }
+}
+
+#[test]
+fn line_motions_from_a_drawn_row_take_whole_blocks() {
+    for (keys, want) in [
+        ("jdj", "top\n$$\n\\frac{c}{d}\n$$\nend"),
+        ("jdk", "mid\n$$\n\\frac{c}{d}\n$$\nend"),
+        ("jd2j", "top\nend"),
+        // Deleting the last lines keeps the newline before them, as on text.
+        ("jdG", "top\n"),
+        ("jdgg", "mid\n$$\n\\frac{c}{d}\n$$\nend"),
+        // From a text line into a block takes the block too.
+        ("5Gdj", "top\n$$\n\\frac{a}{b}\n$$\nend"),
+        ("5Gdk", "top\n$$\n\\frac{c}{d}\n$$\nend"),
+        ("j>>", "top\n    $$\n    \\frac{a}{b}\n    $$\nmid\n$$\n\\frac{c}{d}\n$$\nend"),
+    ] {
+        let mut app = app(TWO_BLOCKS);
+        feed(&mut app, keys);
+        assert_eq!(text(&app), want, "{keys}");
+    }
+    let mut app = app(TWO_BLOCKS);
+    feed(&mut app, "jyj");
+    assert_eq!(register(&app), ("$$\n\\frac{a}{b}\n$$\nmid\n".into(), true));
+}
+
+#[test]
+fn a_table_is_one_unit() {
+    let table = "before\n\n| left | right |\n| --- | --- |\n| one | two |\n| three | four |\n\nafter";
+    let mut app = app(table);
+    feed(&mut app, "4j");
+    on(&mut app, "one");
+    feed(&mut app, "x");
+    assert_eq!(text(&app), table);
+    assert!(flash(&app).contains("drawn block"), "{}", flash(&app));
+    feed(&mut app, "dd");
+    assert_eq!(text(&app), "before\n\n\nafter");
+    feed(&mut app, "u");
+    assert_eq!(text(&app), table);
+}
+
+#[test]
+fn with_reveal_cursor_operators_act_on_the_source() {
+    let mut legacy: Config = toml::from_str("[layout]\nreveal = 'cursor'").unwrap();
+    legacy.layout.typewriter = false;
+    legacy.editor.scroll_off = 0;
+    let mut app = app_with_config(MATRIX, legacy);
+    app.term_size = (60, 12);
+    app.sync_after_input();
+    feed(&mut app, "2jx");
+    assert_eq!(text(&app), MATRIX.replacen("$$", "$", 1));
+    feed(&mut app, "ugg2jdd");
+    assert_eq!(text(&app), MATRIX.replacen("$$\n", "", 1));
 }

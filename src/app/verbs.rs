@@ -485,7 +485,7 @@ impl App {
     }
 
     /// The cursors bounding a text object, and whether it is linewise.
-    fn object_bounds(&mut self, obj: char, around: bool) -> Option<(Cursor, Cursor, bool)> {
+    pub(super) fn object_bounds(&mut self, obj: char, around: bool) -> Option<(Cursor, Cursor, bool)> {
         // The list objects read line kinds, which must describe this text.
         self.refresh_blocks();
         if matches!(obj, 'l' | 'L') {

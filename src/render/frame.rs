@@ -1955,6 +1955,45 @@ pub(crate) fn drawn_edit_line(app: &App, area: Rect) -> Option<usize> {
     Some(cache.drawn_source_line(line, index))
 }
 
+/// The source lines drawn as one block that holds `line`: a laid-out
+/// display math block or Mermaid fence, delimiters included, an expanded
+/// embed's `![[…]]` line, a table's rows. `None` for a line drawn as text.
+/// Normal-mode operators take such a block whole (`App::drawn_block_command`).
+fn drawn_unit(app: &App, cache: &RenderCache, line: usize) -> Option<std::ops::Range<usize>> {
+    use crate::render::hidden;
+    let blocks = &app.blocks;
+    let drawn = |owner: usize| {
+        cache.line_span(owner).any(|row| drawn_row(cache, row).is_some_and(|(at, _)| at == owner))
+    };
+    if let Some(block) = hidden::math_block_at(blocks, line).or_else(|| hidden::mermaid_block_at(blocks, line)) {
+        return drawn(block.start).then_some(block);
+    }
+    let table = |at: usize| blocks.kinds.get(at) == Some(&BlockKind::Table);
+    if table(line) && app.config.layout.conceal && app.config.markdown.tables {
+        let start = (0..line).rev().take_while(|&at| table(at)).last().unwrap_or(line);
+        let end = (line..).take_while(|&at| table(at)).last().unwrap_or(line) + 1;
+        return Some(start..end);
+    }
+    drawn(line).then(|| line..line + 1)
+}
+
+/// Run `f` with a lookup from a source line to the drawn block holding it
+/// ([`drawn_unit`]), the focused pane's rows brought up to date once.
+/// `None` when the pane has no room to lay anything out.
+pub(crate) fn with_drawn_units<R>(
+    app: &App, area: Rect, f: impl FnOnce(&dyn Fn(usize) -> Option<std::ops::Range<usize>>) -> R,
+) -> Option<R> {
+    let rect = focused_rect(app, area)?;
+    if rect.width == 0 || rect.height == 0 {
+        return None;
+    }
+    let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    let mut cache = app.cache.borrow_mut();
+    cache.sync(app, lay.measure);
+    let unit = |line| drawn_unit(app, &cache, line);
+    Some(f(&unit))
+}
+
 /// The rows `scroll_offset` may scroll through. In read-only mode they end
 /// with the last line's own: the empty line after a final newline has a
 /// row too, but the cursor never stands on it, so a view that started
