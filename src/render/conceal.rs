@@ -11,6 +11,7 @@
 //! focus dim) are applied in SOURCE coordinates before `render` remaps them,
 //! so they need no mapping of their own.
 
+use std::cell::OnceCell;
 use std::ops::Range;
 
 use crate::config::schema::GlyphConfig;
@@ -98,6 +99,23 @@ pub struct ConcealMap {
     pub ops: Vec<Conceal>,
     /// The [`Origin`] of each op in `ops`, index for index.
     origins: Vec<Origin>,
+    /// Built when a frame first needs to seek into the concealed line.
+    display_index: OnceCell<Box<DisplayIndex>>,
+}
+
+const REPLACEMENT_STEP: usize = 256;
+
+#[derive(Clone)]
+struct DisplayIndex {
+    ends: Vec<usize>,
+    /// Byte offsets every REPLACEMENT_STEP chars in long non-ASCII replacements.
+    replacement_bytes: Vec<(usize, Vec<usize>)>,
+}
+
+struct DisplayRun {
+    source: Range<usize>,
+    display: Range<usize>,
+    replacement: Option<(usize, usize)>,
 }
 
 /// The set of lines rendered raw this frame.
@@ -412,6 +430,155 @@ impl ConcealMap {
                 _ => {
                     push(chars[i], style_at(i), &mut text, &mut disp);
                     i += 1;
+                }
+            }
+        }
+        (text, out)
+    }
+
+    fn seek_index(&self) -> &DisplayIndex {
+        self.display_index.get_or_init(|| {
+            let (mut src, mut disp) = (0, 0);
+            let mut replacement_bytes = Vec::new();
+            let ends = self.ops.iter().enumerate().map(|(i, op)| {
+                let range = op.range();
+                disp += range.start - src;
+                if let Conceal::Replace { text, .. } = op {
+                    if text.len() <= REPLACEMENT_STEP {
+                        disp += text.chars().count();
+                    } else if text.is_ascii() {
+                        disp += text.len();
+                    } else {
+                        let mut offsets = Vec::new();
+                        for (col, (byte, _)) in text.char_indices().enumerate() {
+                            if col % REPLACEMENT_STEP == 0 {
+                                offsets.push(byte);
+                            }
+                            disp += 1;
+                        }
+                        if offsets.len() > 1 {
+                            replacement_bytes.push((i, offsets));
+                        }
+                    }
+                }
+                src = range.end;
+                disp
+            }).collect();
+            Box::new(DisplayIndex { ends, replacement_bytes })
+        })
+    }
+
+    pub(super) fn display_len(&self, source_len: usize) -> usize {
+        self.ops.last().map_or(source_len, |op| {
+            self.seek_index().ends.last().unwrap() + (source_len - op.range().end)
+        })
+    }
+
+    /// Find the first op with output at or after this display column, and
+    /// the beginning of the unchanged text immediately before that op.
+    fn seek_display(&self, col: usize) -> (usize, usize, usize) {
+        let ends = &self.seek_index().ends;
+        let next = ends.partition_point(|&end| end <= col);
+        if next == 0 {
+            (0, 0, 0)
+        } else {
+            (next, self.ops[next - 1].range().end, ends[next - 1])
+        }
+    }
+
+    fn display_runs(&self, window: Range<usize>) -> impl Iterator<Item = DisplayRun> + '_ {
+        let mut start = window.start;
+        std::iter::from_fn(move || {
+            if start >= window.end {
+                return None;
+            }
+            if self.ops.is_empty() {
+                let display = start..window.end;
+                start = window.end;
+                return Some(DisplayRun { source: display.clone(), display, replacement: None });
+            }
+            let (next, src, disp) = self.seek_display(start);
+            let op = self.ops.get(next);
+            let plain_end = op.map_or(window.end, |op| disp + (op.range().start - src));
+            let (source, end, replacement) = if start < plain_end {
+                let end = plain_end.min(window.end);
+                (src + (start - disp)..src + (end - disp), end, None)
+            } else {
+                // Seeking skips hides. A replacement can inherit only the
+                // style of its first source column.
+                let col = op.unwrap().range().start;
+                let end = self.seek_index().ends[next].min(window.end);
+                (col..col + 1, end, Some((next, plain_end)))
+            };
+            let display = start..end;
+            start = end;
+            Some(DisplayRun { source, display, replacement })
+        })
+    }
+
+    /// Source columns whose styles can reach the display window.
+    pub(super) fn source_ranges(&self, window: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.display_runs(window).map(|run| run.source)
+    }
+
+    fn replacement_suffix<'a>(&self, op: usize, text: &'a str, len: usize, start: usize) -> std::str::Chars<'a> {
+        if text.len() == len {
+            return text[start..].chars();
+        }
+        let block = start / REPLACEMENT_STEP;
+        let (byte, skip) = if block == 0 {
+            (0, start)
+        } else {
+            let indices = &self.seek_index().replacement_bytes;
+            let index = indices.binary_search_by_key(&op, |(op, _)| *op).unwrap();
+            (indices[index].1[block], start % REPLACEMENT_STEP)
+        };
+        let mut chars = text[byte..].chars();
+        if skip != 0 {
+            chars.nth(skip - 1);
+        }
+        chars
+    }
+
+    /// Render a window in display char columns, with spans relative to the
+    /// start of the window. Source styles and conceal ops keep their absolute
+    /// columns. Only unchanged text and replacement output inside the window
+    /// are emitted.
+    pub(super) fn render_window(
+        &self, source: ropey::RopeSlice<'_>, spans: &[StyledSpan], window: Range<usize>,
+    ) -> (String, Vec<StyledSpan>) {
+        let mut text = String::new();
+        let mut out: Vec<StyledSpan> = Vec::new();
+        let mut style_idx = 0;
+        let mut push = |ch, col, style: Option<Style>, at| {
+            let style = style.unwrap_or_else(|| {
+                while spans.get(style_idx).is_some_and(|sp| sp.range.end <= col) {
+                    style_idx += 1;
+                }
+                spans.get(style_idx).filter(|sp| sp.range.start <= col).map_or(
+                    Style { fg: Color::None, bg: Color::None, attrs: Attrs::default() },
+                    |sp| sp.style,
+                )
+            });
+            text.push(ch);
+            let at = at - window.start;
+            match out.last_mut() {
+                Some(last) if last.style == style => last.range.end = at + 1,
+                _ => out.push(StyledSpan { range: at..at + 1, style }),
+            }
+        };
+        for run in self.display_runs(window.clone()) {
+            if let Some((op, plain_end)) = run.replacement {
+                let Conceal::Replace { text, style, .. } = &self.ops[op] else { unreachable!() };
+                let len = self.seek_index().ends[op] - plain_end;
+                let chars = self.replacement_suffix(op, text, len, run.display.start - plain_end);
+                for (at, ch) in run.display.zip(chars) {
+                    push(ch, run.source.start, *style, at);
+                }
+            } else {
+                let from = run.source.start;
+                for (offset, ch) in source.slice(run.source).chars().enumerate() {
+                    push(ch, from + offset, None, run.display.start + offset);
                 }
             }
         }
@@ -1347,6 +1514,45 @@ mod tests {
         let m = map("a **b** $x$");
         let shown: Vec<bool> = (0..11).map(|c| m.shows(c)).collect();
         assert_eq!(shown, [true, true, false, false, true, false, false, true, false, true, false], "the x of `$x$` is drawn as itself");
+    }
+
+    #[test]
+    fn windows_match_slices_of_a_full_render() {
+        for line in [
+            "",
+            "**bold** [text](hidden) $\\frac{1}{2}+\\alpha^2$ `code`",
+            "> > - [x] long\tline with 中e\u{301} and **bold**",
+            "----------",
+            "## ",
+            "plain text",
+        ] {
+            let map = map(line);
+            let rope = ropey::Rope::from_str(line);
+            let len = rope.len_chars();
+            let styles: Vec<_> = (0..len).filter(|col| col % 3 != 0).map(|col| StyledSpan {
+                range: col..col + 1,
+                style: Style {
+                    fg: if col % 2 == 0 { Color::None } else { Theme::default().text },
+                    bg: Color::None,
+                    attrs: Attrs::default(),
+                },
+            }).collect();
+            let (full, spans) = map.render(line, &styles);
+            let chars: Vec<_> = full.chars().collect();
+            assert_eq!(map.display_len(len), chars.len(), "{line}");
+            for start in 0..=chars.len() {
+                for end in start..=chars.len() {
+                    let expected: Vec<_> = spans.iter().filter_map(|sp| {
+                        let a = sp.range.start.max(start);
+                        let b = sp.range.end.min(end);
+                        (a < b).then(|| StyledSpan { range: a - start..b - start, style: sp.style })
+                    }).collect();
+                    let (text, window) = map.render_window(rope.slice(..), &styles, start..end);
+                    assert_eq!(text, chars[start..end].iter().collect::<String>(), "{line} {start}..{end}");
+                    assert_eq!(window, expected, "{line} {start}..{end}");
+                }
+            }
+        }
     }
 
     #[test]
