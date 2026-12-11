@@ -773,7 +773,7 @@ fn embed_rows(app: &mut App, line: usize) -> Vec<String> {
 fn embed_rows_of(app: &App, doc: usize, line: usize) -> Vec<String> {
     use crate::transclude::preview::Row;
     let mut cache = app.docs[doc].cache.borrow_mut();
-    cache.sync_doc(app, &app.docs[doc], app.focus_pane, 60, 0);
+    cache.sync_doc(app, &app.docs[doc], app.focus_pane, 60, ratatui::layout::Size::new(60, 0));
     let Some(x) = cache.entry(line).and_then(|e| e.embed.as_ref()) else {
         return Vec::new();
     };
@@ -8426,7 +8426,7 @@ fn stale_kinds_lay_nothing_out() {
     app.buffer.replace_all("Intro\n$$\nx\ny\nEnd\n");
     let doc = &app.docs[app.current()];
     let mut cache = doc.cache.borrow_mut();
-    cache.sync_doc(&app, doc, app.focus_pane, 60, 0);
+    cache.sync_doc(&app, doc, app.focus_pane, 60, ratatui::layout::Size::new(60, 0));
     assert!(cache.hidden().ranges().is_empty(), "stale kinds: nothing laid out");
 }
 

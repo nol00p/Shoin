@@ -306,7 +306,9 @@ fn render_pane(
 
     let mut cache = doc.cache.borrow_mut();
     let picture_rows = picture_rows.unwrap_or_else(|| rect.height.saturating_sub(2).min(lay.height));
-    cache.sync_doc(app, doc, pane.id, lay.measure, picture_rows);
+    let preview_width = lay.measure.min(rect.width.saturating_sub(lay.margin_left));
+    let preview_size = ratatui::layout::Size::new(preview_width, picture_rows);
+    cache.sync_doc(app, doc, pane.id, lay.measure, preview_size);
 
     // The focused pane follows the document's live cursor; every other pane
     // anchors on its OWN, clamped — an edit in another pane can have moved the
@@ -393,7 +395,7 @@ fn render_pane(
             let r = Rect {
                 x: text_area.x,
                 y: text_area.y + i as u16,
-                width: lay.measure,
+                width: preview_width,
                 height: 1,
             };
             // A laid-out display block's rows aren't in the rope either.

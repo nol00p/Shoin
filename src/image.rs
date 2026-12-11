@@ -227,6 +227,11 @@ pub fn fit(info: Info, max_cols: u16, max_rows: u16) -> (u16, u16) {
     (cols.min(max_cols), rows)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MERMAID_FITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Fit renderer PNG bytes to a terminal box. Reject very large pixel buffers
 /// and scaling that would make labels too small to read.
 pub(crate) fn mermaid_picture(
@@ -234,6 +239,9 @@ pub(crate) fn mermaid_picture(
     max_cols: u16,
     max_rows: u16,
 ) -> Option<crate::transclude::preview::Picture> {
+    #[cfg(test)]
+    MERMAID_FITS.set(MERMAID_FITS.get() + 1);
+
     const MAX_DIMENSION: u32 = 4096;
     const MAX_PIXELS: u64 = 8 * 1024 * 1024;
     const PIXELS_PER_COL: u32 = 8;
