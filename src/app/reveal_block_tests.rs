@@ -631,3 +631,57 @@ fn page_motions_and_screen_lines_land_on_drawn_rows() {
     feed(&mut app, "}");
     assert!(app.buffer.cursor.line > 1);
 }
+
+/// `j` and `k` in Normal mode on a 100,000-line note with a laid-out
+/// matrix every ten lines: each move looks for drawn rows
+/// ([`frame::drawn_motion`]), which syncs the render cache. Timed as the
+/// event loop runs a key (the key, the caches, the frame), against the same
+/// note with `reveal = "cursor"`, where no drawn row is looked for. Timings
+/// mean little in a debug build, so it is ignored:
+///
+/// ```sh
+/// cargo test --release -- --ignored perf_drawn_rows --nocapture
+/// ```
+#[test]
+#[ignore]
+fn perf_drawn_rows_large_doc() {
+    use std::time::{Duration, Instant};
+    let chunk = "Line with *some* text\nand more of it\n\nA paragraph\n$$\n\\begin{pmatrix}\na & b \\\\\nc & d\n\\end{pmatrix}\n$$\n";
+    let doc = chunk.repeat(10_000);
+    let time = |reveal: &str| {
+        let mut config: Config = toml::from_str(&format!("[layout]\nreveal = '{reveal}'")).unwrap();
+        config.layout.conceal = true;
+        config.layout.typewriter = false;
+        let mut app = app_with_config(&doc, config);
+        app.term_size = (100, 40);
+        let mut term = ratatui::Terminal::new(TestBackend::new(100, 40)).unwrap();
+        app.sync_after_input();
+        app.refresh_blocks();
+        term.draw(|f| frame::render(f, &app)).unwrap();
+        feed(&mut app, "50001G");
+        let mut press = |c: char| {
+            let t = Instant::now();
+            app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            app.sync_after_input();
+            app.refresh_blocks();
+            app.refresh_focus();
+            term.draw(|f| frame::render(f, &app)).unwrap();
+            t.elapsed()
+        };
+        let median = |mut v: Vec<Duration>| {
+            v.sort();
+            v[v.len() / 2]
+        };
+        let j = median((0..41).map(|_| press('j')).collect());
+        let k = median((0..41).map(|_| press('k')).collect());
+        (j, k)
+    };
+    let (j, k) = time("insert");
+    let (legacy_j, legacy_k) = time("cursor");
+    eprintln!("100,000 lines with drawn blocks: j {j:?}, k {k:?}; reveal = cursor: j {legacy_j:?}, k {legacy_k:?}");
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let limit = Duration::from_millis(10);
+    assert!(j < limit && k < limit, "j {j:?}, k {k:?} at 100,000 lines");
+}
