@@ -1636,6 +1636,8 @@ impl App {
             };
             top = t;
             if c == self.buffer.cursor {
+                // Rows of one diagram share a cursor: keep the row reached.
+                self.keep_drawn_row(kept);
                 settled = true;
                 break;
             }

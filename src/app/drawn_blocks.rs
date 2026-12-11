@@ -118,7 +118,7 @@ impl App {
     /// A Normal-mode edit with the cursor on, or a line motion reaching, a
     /// drawn block (laid-out math, a Mermaid diagram, an expanded embed, a
     /// table) while its line is rendered: what is seen is one unit.
-    /// Linewise operators (`dd`, `yy`, `cc`, `D`, `C`, `S`, `>>`, a `d`/`y`/`c`
+    /// Linewise operators (`dd`, `yy`, `cc`, `D`, `C`, `>>`, a `d`/`y`/`c`
     /// over lines) take its source lines whole, delimiters included, and a
     /// linewise `p`/`P` goes after or before it. Characterwise edits are
     /// refused with a flash, the text untouched. True when the command was
