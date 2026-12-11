@@ -73,7 +73,7 @@ pub enum Row {
     /// Literal text from a Mermaid preview.
     Diagram(String),
     /// Caption and fallback label for a generated image.
-    DiagramCaption,
+    DiagramCaption { indent: u16 },
 }
 
 /// What a line of an embed draws: its text and the styles on it ([`drawn`]).
@@ -94,6 +94,7 @@ impl Expansion {
 pub struct Diagram {
     rows: Range<usize>,
     pub source: String,
+    indent: u16,
 }
 
 impl Diagram {
@@ -198,10 +199,10 @@ fn expand_inner(
             match &kind {
                 BlockKind::FenceOpen(info) if info.split_whitespace().next() == Some("mermaid") => {
                     let indent = line.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
-                    fence = Some((rows.len(), indent, String::new()));
+                    fence = Some((rows.len(), indent, text_width(&line[..indent], tab), String::new()));
                 }
                 BlockKind::FenceBody { .. } => {
-                    if let Some((_, indent, source)) = &mut fence {
+                    if let Some((_, indent, _, source)) = &mut fence {
                         let prefix = line.bytes().take(*indent).take_while(|b| matches!(b, b' ' | b'\t')).count();
                         let body_line = &line[prefix..];
                         if body_line.len() >= MAX_SOURCE_BYTES.saturating_sub(source.len()) {
@@ -239,8 +240,8 @@ fn expand_inner(
             rows.push(if is_error { Row::BodyError(text, styles, at) } else { Row::Body(text, styles, at) });
         }
         if matches!(kind, BlockKind::FenceClose) {
-            if let (Some(diagrams), Some((start, _, source))) = (diagrams.as_deref_mut(), fence.take()) {
-                diagrams.push(Diagram { rows: start..rows.len(), source });
+            if let (Some(diagrams), Some((start, _, indent, source))) = (diagrams.as_deref_mut(), fence.take()) {
+                diagrams.push(Diagram { rows: start..rows.len(), source, indent });
             }
         }
     }
@@ -295,7 +296,7 @@ fn row_styles(spans: &[StyledSpan], next: &mut usize, a: usize, b: usize) -> Vec
 }
 
 /// Reuse the wrapped source rows for pending/failed diagrams and replace
-/// completed fences that fit the embed's measure. Returns the expansion
+/// completed fences with their previews. Returns the expansion
 /// when anything changed it (`None` leaves `base` as it is) and the rows
 /// each diagram takes in what is drawn: its replacement's, else its source's.
 #[allow(clippy::too_many_arguments)]
@@ -305,6 +306,7 @@ pub fn mermaid_expansion(
     renderer: &Diagrams,
     executable: &str,
     measure: u16,
+    picture_rows: u16,
     bordered: bool,
     graphics: bool,
     tab: usize,
@@ -314,23 +316,25 @@ pub fn mermaid_expansion(
     let mut ranges = Vec::with_capacity(diagrams.len());
     let mut previous = 0;
     for diagram in diagrams {
+        let room = inner.saturating_sub(diagram.indent);
         let mut replacement = Vec::new();
         if graphics {
             if let Some(PicturePreview::Ready(bytes)) = renderer.cached_png(executable, &diagram.source) {
-                if let Some(picture) = crate::image::mermaid_picture(bytes, inner) {
+                if let Some(picture) = crate::image::mermaid_picture(bytes, room, picture_rows) {
                     let rows = picture.rows;
                     replacement.push(Row::Image(picture));
                     replacement.extend((1..rows).map(|_| Row::Reserved));
-                    replacement.push(Row::DiagramCaption);
+                    replacement.push(Row::DiagramCaption { indent: diagram.indent });
                 }
             }
         }
         if replacement.is_empty() {
             match renderer.cached(executable, &diagram.source) {
                 Some(Preview::Ready(rows)) => {
-                    let width = rows.iter().map(|row| text_width(row, tab)).max().unwrap_or(0);
-                    if width > 0 && width <= inner {
-                        let pad = " ".repeat(usize::from((inner - width) / 2));
+                    let width = rows.iter().map(|row| crate::render::mermaid::row_width(row)).max().unwrap_or(0);
+                    if width > 0 {
+                        let indent = diagram.indent.min(inner.saturating_sub(1));
+                        let pad = " ".repeat(usize::from(indent) + usize::from(room).saturating_sub(width) / 2);
                         replacement.extend(rows.iter().map(|row| Row::Diagram(format!("{pad}{row}"))));
                     }
                 }
@@ -786,7 +790,7 @@ mod tests {
             &|text, _, _| (text.to_string(), Vec::new()),
         );
         let mut renderer = Diagrams::default();
-        assert!(mermaid_expansion(&base, &diagrams, &renderer, renderer_path, 36, true, false, 4).0.is_none());
+        assert!(mermaid_expansion(&base, &diagrams, &renderer, renderer_path, 36, 0, true, false, 4).0.is_none());
         renderer.request(renderer_path, &diagrams[0].source);
         let deadline = Instant::now() + Duration::from_secs(3);
         while renderer.cached(renderer_path, &diagrams[0].source).is_none() {
@@ -794,7 +798,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
             renderer.poll();
         }
-        let (expanded, ranges) = mermaid_expansion(&base, &diagrams, &renderer, renderer_path, 36, true, false, 4);
+        let (expanded, ranges) = mermaid_expansion(&base, &diagrams, &renderer, renderer_path, 36, 0, true, false, 4);
         let expanded = expanded.unwrap();
         assert_eq!(ranges.len(), 1);
         assert!(ranges[0].clone().all(|i| matches!(expanded.rows[i], Row::Diagram(_))), "the range is the diagram's");
@@ -802,7 +806,8 @@ mod tests {
         assert!(matches!(expanded.rows.last(), Some(Row::Bottom)));
         assert!(expanded.rows.iter().any(|row| matches!(row, Row::Diagram(s) if s.ends_with("  A --> B"))));
         assert_eq!(body_text(&expanded), ["before", "", "", "after"]);
-        assert!(mermaid_expansion(&base, &diagrams, &renderer, renderer_path, 8, true, false, 4).0.is_none());
+        let (narrow, ranges) = mermaid_expansion(&base, &diagrams, &renderer, renderer_path, 8, 0, true, false, 4);
+        assert!(matches!(&narrow.unwrap().rows[ranges[0].start], Row::Diagram(text) if text == "  A --> B"));
         std::fs::remove_dir_all(&d).ok();
     }
 

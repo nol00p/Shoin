@@ -53,8 +53,9 @@ shoin --config "${XDG_CONFIG_HOME:-$HOME/.config}/shoin" -R examples/mermaid/REA
 In the editor, moving the cursor into a fence reveals its entire source.
 A Visual selection that touches the fence, a search that lands in the fence
 or a substitution confirmation that touches it also reveals the source.
-Turning concealment off shows the source as well. When a diagram fails, times
-out or cannot fit, a status row at the fence explains why. A missing
+Turning concealment off shows the source as well. A text diagram that is
+too wide ends each clipped row with `…`. When a preview fails or times out,
+a status row at the fence explains why. A missing
 executable shows an installation hint. Styled `--render` output waits briefly
 for previews. Redirected plain output uses the Mermaid source.
 
@@ -71,8 +72,11 @@ Set `mermaid_graphics = true` in the same `[markdown]` section to prefer PNG
 on terminals with Kitty or iTerm2 graphics support. Shoin uses text while the
 image is being generated, when graphics are unavailable, or when the diagram
 cannot fit as an image. The fenced source remains available if neither preview
-works. Styled output sent to a pager uses text previews where they fit.
-PNG diagrams have a white background, including on dark themes.
+works. PNGs fit within the text column and the pane height minus two rows.
+They resize with the pane and stay at or below natural size. If a PNG would
+shrink below about a third of its natural width, Shoin uses the text preview.
+Styled output sent to a pager uses text previews clipped to the terminal
+measure. PNG diagrams have a white background, including on dark themes.
 
 Mermaid previews also work inside expanded note embeds. Use `:embed full` to
 enable expansion for the current session. Open the linked note to edit its
