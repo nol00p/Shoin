@@ -22,7 +22,7 @@ use super::Mode;
 use crate::config::schema::TranscludeConfig;
 use crate::config::schema::Config;
 use crate::render::conceal::{ConcealCtx, ConcealMap};
-use crate::render::layout::{char_window, phase, text_width, wrap_chars};
+use crate::render::layout::{char_window, expand_tabs, phase, text_width, wrap_chars};
 use crate::render::markdown::block::{classify, BlockKind, Carry, COMMONMARK_TAB};
 use crate::render::theme::Theme;
 use crate::render::StyledSpan;
@@ -229,13 +229,14 @@ fn expand_inner(
         let shown: Vec<char> = shown.chars().collect();
         let mut next = 0;
         for (a, b) in wrap_chars(&shown, inner, tab) {
-            if is_error {
-                rows.push(Row::Error(char_window(&shown, a, b)));
-                continue;
-            }
             // The stops' phase only matters to a row with a tab; finding it
             // for every row walked a long line once per row.
             let at = if shown[a..b].contains(&'\t') { phase(&shown, a, tab) } else { 0 };
+            if is_error {
+                let text = char_window(&shown, a, b);
+                rows.push(Row::Error(expand_tabs(&text, at, tab).into_owned()));
+                continue;
+            }
             let styles = row_styles(&styles, &mut next, a, b);
             rows.push(Row::Body(char_window(&shown, a, b), styles, at));
         }
