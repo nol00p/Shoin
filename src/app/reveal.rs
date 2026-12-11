@@ -142,7 +142,7 @@ impl App {
     /// Whether the mode draws the cursor's line rendered, unless a search
     /// revealed it: editing, in a mode that edits nothing under the cursor,
     /// with `reveal = "insert"`. `:` and `/` keep the line as Normal drew it.
-    pub(super) fn renders_cursor_line(&self) -> bool {
+    pub(crate) fn renders_cursor_line(&self) -> bool {
         !self.view
             && self.conceals()
             && self.reveal() == Reveal::Insert

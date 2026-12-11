@@ -68,11 +68,14 @@ fn perf_long_line() {
         // About 8,000 matches, each splitting a span.
         ("bold, searching `bold`", search(BOLD, "bold")),
     ];
-    for (name, app) in cases {
+    // Report all the cases even when a cold frame trips the limit.
+    let timings = cases.map(|(name, app)| {
         let (first, later) = frames(&app);
         eprintln!("200 KB line ({name}): first frame {first:?}, later frames {later:?}");
-        let took = first.max(later);
-        if cfg!(not(debug_assertions)) {
+        (name, first.max(later))
+    });
+    if cfg!(not(debug_assertions)) {
+        for (name, took) in timings {
             assert!(took < LIMIT, "200 KB line ({name}): {took:?} per frame, limit {LIMIT:?}");
         }
     }

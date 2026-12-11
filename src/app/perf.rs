@@ -167,6 +167,19 @@ fn perf_long_wrapped_top() {
     );
     assert_eq!(line(&app), 0, "and stay there");
     eprintln!("perf_long_wrapped_top: redraw median {redraw:?}, j/k median {moved:?}");
+    let pattern = crate::text::pattern::Pattern::compile("emphasis", false, None).unwrap();
+    app.search = Some(crate::app::Search::new("emphasis".into(), false, pattern));
+    term.draw(|f| crate::render::frame::render(f, &app)).unwrap();
+    let searching = median(
+        (0..41)
+            .map(|_| {
+                let t = Instant::now();
+                term.draw(|f| crate::render::frame::render(f, &app)).unwrap();
+                t.elapsed()
+            })
+            .collect(),
+    );
+    eprintln!("perf_long_wrapped_top: search redraw median {searching:?}");
 }
 
 /// A TeX file against a `.txt` of the same text: the TeX highlighter's
