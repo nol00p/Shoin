@@ -1599,8 +1599,14 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Curs
     );
     let window = Window::of(app, &cache, &lay);
     let new_top = (top as isize + delta).clamp(0, window.last_top as isize) as usize;
-    let at = view_top(app, &cache, new_top)?;
+    let mut at = view_top(app, &cache, new_top)?;
     let cursor = carried_cursor(app, &cache, &window, new_top, cursor_row)?;
+    if delta > 0 && cursor.line > app.buffer.cursor.line
+        && cache.is_concealed(cursor.line)
+        && cache.embed(cursor.line).is_some_and(|embed| embed.len() > window.height)
+    {
+        at.entering_embed = Some((top, cursor.line));
+    }
     Some((new_top, cursor, at))
 }
 
@@ -1624,7 +1630,22 @@ pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(usize, Curso
     let top = view_top_row(&cache, at).min(window.last_top);
     let cursor = app.buffer.cursor;
     let (cursor_row, _) = cache.locate(cursor.line, cursor.col);
-    Some((top, carried_cursor(app, &cache, &window, top, cursor_row)?))
+    let carried = carried_cursor(app, &cache, &window, top, cursor_row)?;
+    if let Some((previous_top, line)) = at.entering_embed {
+        let source_top = cursor_row.saturating_sub(window.pad);
+        // Revealing the embed can leave its cursor above the requested
+        // window. Carrying it past the embed would expand it again and
+        // send the view past the preview. Keep the nearest top that shows
+        // the source if it still advances the view. A later notch can
+        // continue past the source, since the preview is already closed.
+        if cursor.line == line && carried.line > line && !cache.is_concealed(line)
+            && previous_top < source_top && source_top < top
+            && !crate::render::conceal::ActiveSet::compute(&app.mode, &carried, app.anchor).contains(line)
+        {
+            return Some((source_top, cursor));
+        }
+    }
+    Some((top, carried))
 }
 
 /// The top the next frame draws with the cursor where it is, from a view
@@ -1698,6 +1719,9 @@ fn carried_cursor(app: &App, cache: &RenderCache, window: &Window, top: usize, c
     let line = target.line();
     let len = app.buffer.line_len(line);
     let tw = cfg.editor.tab_width;
+    let to_source = |col| {
+        if cache.is_concealed(line) { source_col(cache, line, col, tw) } else { col }
+    };
     // The first row of a line keeps the column, as `j` does; a later row of a
     // wrapped one starts where that row does.
     let first = cache.locate(line, 0).0 == row;
@@ -1718,11 +1742,11 @@ fn carried_cursor(app: &App, cache: &RenderCache, window: &Window, top: usize, c
         // would scroll on to the cursor.
         let next = cache.row(hi + 1).filter(|r| r.line() == line && r.editable && !r.is_spacer());
         if let Some(next) = next {
-            col = col.min(source_col(cache, line, next.start_col, tw).saturating_sub(1));
+            col = col.min(to_source(next.start_col).saturating_sub(1));
         }
         return Some(Cursor { line, col, goal_col: cursor.goal_col, goal_cells: Some(cells) });
     }
-    let col = source_col(cache, line, target.start_col, tw);
+    let col = to_source(target.start_col);
     Some(Cursor::new(line, col.min(len)))
 }
 
@@ -1743,6 +1767,8 @@ pub struct ViewTop {
     concealed: bool,
     /// For a row of the line's text, the drawn column it starts at.
     col: Option<usize>,
+    /// The previous top and the tall embed the cursor is carried down onto.
+    entering_embed: Option<(usize, usize)>,
 }
 
 /// The lines `line`'s rows are counted with in a [`ViewTop`]: a display
@@ -1784,6 +1810,7 @@ fn view_top(app: &App, cache: &RenderCache, row: usize) -> Option<ViewTop> {
         rows: span.len(),
         concealed: cache.is_concealed(line),
         col: text.then_some(r.start_col),
+        entering_embed: None,
     })
 }
 
@@ -1881,12 +1908,19 @@ fn kept_row(cache: &RenderCache, top: &ReadingTop) -> Option<usize> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SOURCE_COL_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The source column of `line`'s drawn column `display_col`, measured in
 /// cells as the line is drawn: where a click there, or a row starting
 /// there, puts the cursor.
 fn source_col(cache: &RenderCache, line: usize, display_col: usize, tab: usize) -> usize {
     let Some(entry) = cache.entry(line) else { return 0 };
     let len = entry.source.chars().count();
+    #[cfg(test)]
+    SOURCE_COL_SCANNED.with(|n| n.set(n.get() + len));
     if !cache.is_concealed(line) {
         return display_col.min(len);
     }

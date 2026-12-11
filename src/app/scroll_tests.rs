@@ -372,3 +372,55 @@ fn wheel_up_into_a_tall_layout_keeps_the_view_on_it() {
     }
 }
 
+#[test]
+fn wheel_down_stops_on_a_tall_embed_when_its_source_is_revealed() {
+    let dir = std::env::temp_dir().join(format!("shoin-wheel-tall-embed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("host.md");
+    std::fs::write(&file, format!("{}![[frag]]\n{}", lines("before", 10), lines("after", 10))).unwrap();
+    std::fs::write(dir.join("frag.md"), lines("fragment", 30)).unwrap();
+    let mut app = App::new(Config::default(), Some(file), None).unwrap();
+    app.term_size = (W, 8);
+    app.config.layout.padding_top = 0;
+    app.config.layout.padding_bottom = 0;
+    app.config.layout.line_spacing = 0;
+    app.config.editor.scroll_off = 3;
+    app.config.transclude.border = false;
+    app.embed_mode = crate::transclude::Mode::Full;
+
+    draw(&mut app);
+    feed(&mut app, "10Gzt");
+    draw(&mut app);
+    assert_eq!(window(&app), (7, 3));
+    assert_eq!(rows(&app), (6, 9));
+    assert_eq!(app.cache.borrow().line_span(10).len(), 30);
+
+    let indexes = app.cache.borrow().indexes();
+    let (set, _) = wheel_set(&mut app, false);
+    // The source is on row 10, so top 7 is the closest legal top to 9
+    // while showing the embed's cursor with three rows of padding.
+    assert_eq!((set, rows(&app)), (7, (7, 10)));
+    assert_eq!(app.buffer.cursor.line, 10);
+    assert_eq!(app.cache.borrow().indexes() - indexes, 1);
+    wheel(&mut app, false);
+    assert!(app.scroll_hint() > set);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn wheel_down_uses_the_wrapped_start_column_of_a_long_plain_line() {
+    let mut app = app_sized(&"a".repeat(8 * 1024 * 1024), W, H);
+    app.buffer.syntax = crate::text::buffer::Syntax::PlainProse;
+    app.config.editor.scroll_off = 0;
+    feed(&mut app, "gg0");
+    draw(&mut app);
+    let col = app.cache.borrow().row(3).unwrap().start_col;
+    frame::SOURCE_COL_SCANNED.with(|n| n.set(0));
+
+    let start = Instant::now();
+    app.on_mouse(MouseEvent { kind: MouseEventKind::ScrollDown, column: 10, row: 5, modifiers: KeyModifiers::NONE });
+    eprintln!("8 MiB plain line, wheel handler: {:?}", start.elapsed());
+    assert_eq!(app.buffer.cursor, Cursor::new(0, col));
+    assert_eq!(app.scroll_hint(), 3);
+    assert_eq!(frame::SOURCE_COL_SCANNED.with(|n| n.get()), 0);
+}
