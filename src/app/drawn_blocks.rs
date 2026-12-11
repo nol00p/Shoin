@@ -87,7 +87,8 @@ enum OnBlock {
     Lines(Operator, usize, usize, Cursor),
     /// A characterwise edit of what is drawn: refused.
     Refuse,
-    /// Paste linewise from this cursor (after or before its line).
+    /// Paste from this cursor (after or before its line) when the register
+    /// is linewise; refused when it is not.
     Paste(Cursor),
     /// A line motion with nowhere to go: nothing happens.
     Nothing,
@@ -119,15 +120,6 @@ impl App {
             _ => None,
         };
         self.buffer.cursor = cursor;
-        let linewise_register = match action {
-            Action::PasteAfter | Action::PasteBefore => {
-                let named = self.pending_register;
-                let linewise = self.take_register().map(|r| r.linewise);
-                self.pending_register = named;
-                linewise
-            }
-            _ => None,
-        };
         let target = match action {
             Action::Operator { target: Target::Motion(m), .. } if !matches!(m, Motion::Up | Motion::Down) => {
                 let m = self.resolve_screen_motion(*m);
@@ -203,14 +195,11 @@ impl App {
                 Action::DeleteToEol => lines(Operator::Delete, step(of(cursor.line), count - 1, true, true).unwrap()),
                 Action::ChangeToEol => lines(Operator::Change, step(of(cursor.line), count - 1, true, true).unwrap()),
                 Action::YankLine => lines(Operator::Yank, step(of(cursor.line), count - 1, true, true).unwrap()),
-                Action::PasteAfter | Action::PasteBefore => match (linewise_register, here.clone()) {
-                    (Some(true), Some(block)) => {
-                        let line = if *action == Action::PasteAfter { block.end - 1 } else { block.start };
-                        OnBlock::Paste(Cursor::new(line, 0))
-                    }
-                    (None, _) => OnBlock::Pass,
-                    _ => OnBlock::Refuse,
-                },
+                Action::PasteAfter | Action::PasteBefore => {
+                    let block = of(cursor.line);
+                    let line = if *action == Action::PasteAfter { block.end - 1 } else { block.start };
+                    OnBlock::Paste(Cursor::new(line, 0))
+                }
                 Action::Operator { .. } => OnBlock::Pass,
                 _ => OnBlock::Refuse,
             }
@@ -223,9 +212,23 @@ impl App {
                 true
             }
             OnBlock::Paste(at) => {
-                // The paste itself runs as on the text, from the block's edge.
-                self.buffer.cursor = at;
-                false
+                // Read here, once on a block, as the clipboard may be the
+                // register; the paste reads it again.
+                let named = self.pending_register;
+                let linewise = self.take_register().map(|r| r.linewise);
+                self.pending_register = named;
+                match linewise {
+                    // The paste itself runs as on the text, from the block's edge.
+                    Some(true) => {
+                        self.buffer.cursor = at;
+                        false
+                    }
+                    Some(false) => {
+                        self.notify(REFUSED, FlashKind::Info);
+                        true
+                    }
+                    None => false,
+                }
             }
             OnBlock::Lines(op, first, last, start) => {
                 if op != Operator::Yank {
