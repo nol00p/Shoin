@@ -111,6 +111,9 @@ Working-directory config (steps 3 and 4) cannot enable `mermaid_renderer`.
 
 ## Details
 
+- The theme's `error` color applies to document errors, including Mermaid
+  diagnostics and failed embeds. Status bar errors can use a separate
+  foreground for contrast.
 - On 16- and 256-color terminals, Shoin draws selections, search matches
   and substitution confirmations in their own text colors. Text on a
   `==highlight==` is drawn in black or white if its text color maps to the

@@ -54,9 +54,11 @@ pub enum Row {
     /// starts at, as far as its tabs' stops care (a [`phase`]; 0 for a row
     /// without a tab). Drawn alone, the row has lost the cells before it.
     Body(String, Vec<StyledSpan>, usize),
+    /// A generated nested diagnostic, laid out and styled like a body row.
+    BodyError(String, Vec<StyledSpan>, usize),
     /// `╰───────────`.
     Bottom,
-    /// The target could not be resolved or read. Show an error in its place.
+    /// A diagnostic from a failed embed or diagram preview.
     Error(String),
     /// The FIRST row of a picture: it carries everything the painter needs, and
     /// the rows after it are `Reserved` blanks holding the space open. Split in
@@ -187,7 +189,9 @@ fn expand_inner(
     // embed closes inside it and cannot leak into the composition.
     let mut carry = Carry::default();
     let mut fence = None;
-    for (i, line) in body.lines().enumerate() {
+    let mut error_lines = body.error_lines.into_iter().peekable();
+    for (i, line) in body.text.lines().enumerate() {
+        let is_error = error_lines.next_if_eq(&i).is_some();
         let (kind, next) = classify(line, &carry, i == 0, math, COMMONMARK_TAB);
         carry = next;
         if diagrams.is_some() {
@@ -230,8 +234,9 @@ fn expand_inner(
             // The stops' phase only matters to a row with a tab; finding it
             // for every row walked a long line once per row.
             let at = if shown[a..b].contains(&'\t') { phase(&shown, a, tab) } else { 0 };
+            let text = char_window(&shown, a, b);
             let styles = row_styles(&styles, &mut next, a, b);
-            rows.push(Row::Body(char_window(&shown, a, b), styles, at));
+            rows.push(if is_error { Row::BodyError(text, styles, at) } else { Row::Body(text, styles, at) });
         }
         if matches!(kind, BlockKind::FenceClose) {
             if let (Some(diagrams), Some((start, _, source))) = (diagrams.as_deref_mut(), fence.take()) {
@@ -335,7 +340,7 @@ pub fn mermaid_expansion(
                     output.extend_from_slice(&base.rows[previous..diagram.rows.start]);
                     let chars: Vec<char> = error.message().chars().collect();
                     for (start, end) in wrap_chars(&chars, inner.max(1), tab) {
-                        output.push(Row::Diagram(char_window(&chars, start, end)));
+                        output.push(Row::Error(char_window(&chars, start, end)));
                     }
                     previous = diagram.rows.start;
                 }
