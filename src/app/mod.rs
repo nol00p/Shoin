@@ -413,6 +413,9 @@ pub struct App {
     /// change height between frames. Edit mode only; read-only mode keeps
     /// its own (`reading`).
     pub(crate) scroll_anchors: RefCell<HashMap<PaneId, frame::ScrollAnchor>>,
+    /// The focused wheel caret's row in a preview, scoped to its pane,
+    /// document, revision and source cursor.
+    scroll_cursor: Option<(PaneId, usize, u64, frame::ScrollCursor)>,
     pub(crate) mermaid_revision: u64,
     export_result: Option<std::sync::mpsc::Receiver<anyhow::Result<crate::export::Completed>>>,
     /// Where the last frame put its pictures. Filled while the frame is built
@@ -1058,6 +1061,7 @@ impl App {
             image_payloads: RefCell::default(),
             mermaid: RefCell::default(),
             scroll_anchors: RefCell::default(),
+            scroll_cursor: None,
             mermaid_revision: 0,
             export_result: None,
             painted: std::cell::RefCell::new((Vec::new(), (0, 0))),
@@ -1515,6 +1519,9 @@ impl App {
             self.drag_extent = false;
         }
         self.active = self.active_set(self.anchor);
+        if self.scroll_cursor_offset().is_none() {
+            self.scroll_cursor = None;
+        }
         // The focused pane remembers where it is, so leaving and coming back
         // lands in the same place even if another pane moved the document's
         // live cursor meanwhile.
@@ -1546,6 +1553,7 @@ impl App {
     }
 
     fn move_by(&mut self, m: Motion, count: usize) {
+        self.scroll_cursor = None;
         if self.view {
             if self.reading_move(m, count) {
                 return;
@@ -1582,6 +1590,26 @@ impl App {
         }
     }
 
+    pub(crate) fn scroll_cursor_offset(&self) -> Option<usize> {
+        let (pane, doc, revision, carry) = self.scroll_cursor?;
+        (self.renders_cursor_line()
+            && (pane, doc, revision, carry.cursor)
+                == (self.focus_pane, self.current(), self.buffer.revision, self.buffer.cursor))
+            .then_some(carry.preview_row)
+            .flatten()
+    }
+
+    fn set_scroll_cursor(&mut self, mut carry: frame::ScrollCursor) {
+        if self.buffer.cursor != carry.cursor {
+            self.buffer.cursor = carry.cursor;
+            self.settle_reveal();
+            carry.cursor = self.buffer.cursor;
+        }
+        self.scroll_cursor = carry.preview_row.map(|_| {
+            (self.focus_pane, self.current(), self.buffer.revision, carry)
+        });
+    }
+
     /// Scroll the focused pane `delta` rows, down when positive. Typewriter
     /// and read-only mode tie the view to the cursor, so there the cursor is
     /// what moves; elsewhere the page moves and the cursor only follows when
@@ -1594,7 +1622,7 @@ impl App {
         }
         let area = Rect { x: 0, y: 0, width: self.term_size.0, height: self.term_size.1 };
         let Some((mut top, cursor, at)) = frame::scrolled_view(self, area, delta) else { return };
-        self.buffer.cursor = cursor;
+        self.set_scroll_cursor(cursor);
         // The cursor's move can draw the lines it left and reached another
         // way: a line's markers shown, a display block's source in place of
         // its layout. The rows the view and the cursor were chosen in are
@@ -1613,7 +1641,10 @@ impl App {
         // block going down, on its line going up), and the view gives way
         // to show it, as the frame would: past the window the scroll asked
         // for, so the view still moves at least that far.
-        let mut seen = vec![cursor];
+        let current = |app: &Self| frame::ScrollCursor {
+            cursor: app.buffer.cursor, preview_row: app.scroll_cursor_offset(),
+        };
+        let mut seen = vec![current(self)];
         let mut settled = false;
         for _ in 0..4 {
             self.active = self.active_set(self.anchor);
@@ -1622,22 +1653,24 @@ impl App {
                 break;
             };
             top = t;
-            if c == self.buffer.cursor {
+            let previous = current(self);
+            self.set_scroll_cursor(c);
+            let c = current(self);
+            if c == previous {
                 settled = true;
                 break;
             }
             if let Some(i) = seen.iter().position(|&s| s == c) {
-                let place = |s: &&Cursor| (s.line, s.col);
+                let place = |s: &&frame::ScrollCursor| (s.cursor.line, s.cursor.col, s.preview_row);
                 let rest = match delta > 0 {
                     true => seen[i..].iter().max_by_key(place),
                     false => seen[i..].iter().min_by_key(place),
                 };
                 let rest = rest.copied();
-                self.buffer.cursor = rest.unwrap_or(c);
+                self.set_scroll_cursor(rest.unwrap_or(c));
                 break;
             }
             seen.push(c);
-            self.buffer.cursor = c;
         }
         if !settled {
             self.active = self.active_set(self.anchor);

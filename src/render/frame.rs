@@ -320,7 +320,11 @@ fn render_pane(
         let line = pane.cursor.line.min(doc.buffer.line_count().saturating_sub(1));
         Cursor::new(line, pane.cursor.col.min(doc.buffer.line_len(line)))
     };
-    let (cursor_row, cursor_offset) = cache.locate(cursor.line, cursor.col);
+    let (cursor_row, cursor_offset) = if focused {
+        scroll_cursor_position(app, &cache, cursor)
+    } else {
+        cache.locate(cursor.line, cursor.col)
+    };
     let top = scroll_offset(
         view_row(app, &cache, cursor, cursor_row, app.reading_top(pane.id)),
         scroll_end(app, doc.buffer.last_line(), &cache),
@@ -1562,7 +1566,7 @@ pub fn visible_line_range(app: &App, area: Rect) -> Option<(usize, usize)> {
     let mut cache = app.cache.borrow_mut();
     cache.sync(app, lay.measure);
 
-    let (cursor_row, _) = cache.locate(app.buffer.cursor.line, app.buffer.cursor.col);
+    let (cursor_row, _) = scroll_cursor_position(app, &cache, app.buffer.cursor);
     let top = scroll_offset(
         view_row(app, &cache, app.buffer.cursor, cursor_row, app.reading_top(app.focus_pane)),
         scroll_end(app, app.buffer.last_line(), &cache),
@@ -1580,6 +1584,34 @@ pub fn visible_line_range(app: &App, area: Rect) -> Option<(usize, usize)> {
     Some((first, last))
 }
 
+/// A wheel carry may park on a preview row that has no source column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollCursor {
+    pub cursor: Cursor,
+    /// Row within the rendered preview on the cursor's source line.
+    pub preview_row: Option<usize>,
+}
+
+impl From<Cursor> for ScrollCursor {
+    fn from(cursor: Cursor) -> Self {
+        Self { cursor, preview_row: None }
+    }
+}
+
+/// Locate the focused caret, including a preview row reached by the wheel.
+pub(crate) fn scroll_cursor_position(app: &App, cache: &RenderCache, cursor: Cursor) -> (usize, usize) {
+    if let Some(within) = app.scroll_cursor_offset() {
+        let (first, last) = cache.line_rows(cursor.line);
+        let row = (first + within).min(last);
+        if cache.row(row).is_some_and(|r| matches!(r.source,
+            crate::render::layout::RowSource::Embedded { line, .. } if line == cursor.line))
+        {
+            return (row, 0);
+        }
+    }
+    cache.locate(cursor.line, cursor.col)
+}
+
 /// `Ctrl-e` / `Ctrl-y` and the wheel: the focused pane's top row moved by
 /// `delta` rows, and the cursor to go with it. The cursor stays where it is
 /// unless the new view would leave it outside `scroll_off`, and then it moves
@@ -1591,7 +1623,7 @@ pub fn visible_line_range(app: &App, area: Rect) -> Option<(usize, usize)> {
 /// display block's source instead of its layout), so the new top comes
 /// with where it is in the text, for [`settled_view`] to find it again in
 /// the rows the next frame draws.
-pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Cursor, ViewTop)> {
+pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, ScrollCursor, ViewTop)> {
     let cfg = &app.config;
     let rect = focused_rect(app, area)?;
     let lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
@@ -1604,7 +1636,7 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Curs
     if total == 0 {
         return None;
     }
-    let (cursor_row, _) = cache.locate(cursor.line, cursor.col);
+    let (cursor_row, _) = scroll_cursor_position(app, &cache, cursor);
     let top = scroll_offset(
         cursor_row,
         total,
@@ -1618,11 +1650,11 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Curs
     let new_top = (top as isize + delta).clamp(0, window.last_top as isize) as usize;
     let mut at = view_top(app, &cache, new_top)?;
     let cursor = carried_cursor(app, &cache, &window, new_top, cursor_row)?;
-    if delta > 0 && cursor.line > app.buffer.cursor.line
-        && cache.is_concealed(cursor.line)
-        && cache.embed(cursor.line).is_some_and(|embed| embed.len() > window.height)
+    if delta > 0 && cursor.cursor.line > app.buffer.cursor.line
+        && cache.is_concealed(cursor.cursor.line)
+        && cache.embed(cursor.cursor.line).is_some_and(|embed| embed.len() > window.height)
     {
-        at.entering_embed = Some((top, cursor.line));
+        at.entering_embed = Some((top, cursor.cursor.line));
     }
     Some((new_top, cursor, at))
 }
@@ -1631,7 +1663,7 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Curs
 /// top found again by its place in the text, and the cursor carried inside
 /// it once more if the lines it moved between are drawn another way now.
 /// `None` when the top's place is gone (no text).
-pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(usize, Cursor)> {
+pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(usize, ScrollCursor)> {
     let cfg = &app.config;
     let rect = focused_rect(app, area)?;
     let lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
@@ -1646,7 +1678,7 @@ pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(usize, Curso
     let window = Window::of(app, &cache, &lay);
     let top = view_top_row(&cache, at).min(window.last_top);
     let cursor = app.buffer.cursor;
-    let (cursor_row, _) = cache.locate(cursor.line, cursor.col);
+    let (cursor_row, _) = scroll_cursor_position(app, &cache, cursor);
     let carried = carried_cursor(app, &cache, &window, top, cursor_row)?;
     if let Some((previous_top, line)) = at.entering_embed {
         let source_top = cursor_row.saturating_sub(window.pad);
@@ -1655,11 +1687,11 @@ pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(usize, Curso
         // send the view past the preview. Keep the nearest top that shows
         // the source if it still advances the view. A later notch can
         // continue past the source, since the preview is already closed.
-        if cursor.line == line && carried.line > line && !cache.is_concealed(line)
+        if cursor.line == line && carried.cursor.line > line && !cache.is_concealed(line)
             && previous_top < source_top && source_top < top
-            && !crate::render::conceal::ActiveSet::compute(&app.mode, &carried, app.anchor).contains(line)
+            && !crate::render::conceal::ActiveSet::compute(&app.mode, &carried.cursor, app.anchor).contains(line)
         {
-            return Some((source_top, cursor));
+            return Some((source_top, cursor.into()));
         }
     }
     Some((top, carried))
@@ -1677,7 +1709,7 @@ pub fn view_showing_cursor(app: &App, area: Rect, top: usize) -> Option<usize> {
     cache.sync(app, lay.measure);
 
     let cursor = app.buffer.cursor;
-    let (cursor_row, _) = cache.locate(cursor.line, cursor.col);
+    let (cursor_row, _) = scroll_cursor_position(app, &cache, cursor);
     Some(scroll_offset(cursor_row, cache.total_rows(), &lay, &cfg.layout, cfg.editor.scroll_off, top, app.view))
 }
 
@@ -1711,7 +1743,7 @@ impl Window {
 /// The cursor for a view starting at `top`: where it is when its row,
 /// `cursor_row`, is inside the window, else on the nearest row of text in
 /// it.
-fn carried_cursor(app: &App, cache: &RenderCache, window: &Window, top: usize, cursor_row: usize) -> Option<Cursor> {
+fn carried_cursor(app: &App, cache: &RenderCache, window: &Window, top: usize, cursor_row: usize) -> Option<ScrollCursor> {
     let cfg = &app.config;
     let cursor = app.buffer.cursor;
     let Window { height, pad, total, .. } = *window;
@@ -1721,7 +1753,7 @@ fn carried_cursor(app: &App, cache: &RenderCache, window: &Window, top: usize, c
     let mut row = match cursor_row {
         r if r < lo => lo,
         r if r > hi => hi,
-        _ => return Some(cursor),
+        _ => return Some(ScrollCursor { cursor, preview_row: app.scroll_cursor_offset() }),
     };
     // Line spacing's air has no text to stand on: step past it, away from
     // the edge the cursor was pushed off.
@@ -1734,6 +1766,11 @@ fn carried_cursor(app: &App, cache: &RenderCache, window: &Window, top: usize, c
     }
     let target = cache.row(row)?;
     let line = target.line();
+    if let crate::render::layout::RowSource::Embedded { index, .. } = target.source {
+        if app.renders_cursor_line() && cache.is_concealed(line) {
+            return Some(ScrollCursor { cursor: Cursor::new(line, 0), preview_row: Some(index) });
+        }
+    }
     let len = app.buffer.line_len(line);
     let tw = cfg.editor.tab_width;
     let to_source = |col| {
@@ -1761,10 +1798,10 @@ fn carried_cursor(app: &App, cache: &RenderCache, window: &Window, top: usize, c
         if let Some(next) = next {
             col = col.min(to_source(next.start_col).saturating_sub(1));
         }
-        return Some(Cursor { line, col, goal_col: cursor.goal_col, goal_cells: Some(cells) });
+        return Some(Cursor { line, col, goal_col: cursor.goal_col, goal_cells: Some(cells) }.into());
     }
     let col = to_source(target.start_col);
-    Some(Cursor::new(line, col.min(len)))
+    Some(Cursor::new(line, col.min(len)).into())
 }
 
 /// Where a scrolled view's top is in the text ([`scrolled_view`]).
@@ -2084,7 +2121,7 @@ pub fn cursor_line_at(app: &App, area: Rect, to: crate::input::action::ScrollTo)
     let height = (lay.height as usize).max(1);
     let pad = (cfg.editor.scroll_off as usize).min(height.saturating_sub(1) / 2);
     let (first, last) = cache.line_rows(app.buffer.cursor.line);
-    let (cursor_row, _) = cache.locate(app.buffer.cursor.line, app.buffer.cursor.col);
+    let (cursor_row, _) = scroll_cursor_position(app, &cache, app.buffer.cursor);
     let top = match to {
         ScrollTo::Top => first.saturating_sub(pad),
         ScrollTo::Middle => ((first + last) / 2).saturating_sub(height.saturating_sub(1) / 2),
@@ -2157,7 +2194,7 @@ fn locate(app: &App, area: Rect, col: u16, row: u16, clamp: bool) -> Option<Curs
     let mut cache = app.cache.borrow_mut();
     cache.sync(app, lay.measure);
 
-    let (cursor_row, _) = cache.locate(app.buffer.cursor.line, app.buffer.cursor.col);
+    let (cursor_row, _) = scroll_cursor_position(app, &cache, app.buffer.cursor);
     let top = scroll_offset(
         view_row(app, &cache, app.buffer.cursor, cursor_row, app.reading_top(app.focus_pane)),
         scroll_end(app, app.buffer.last_line(), &cache),

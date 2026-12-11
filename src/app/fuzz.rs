@@ -544,7 +544,7 @@ fn wheel_cursor_in_view(app: &App) -> bool {
     let pad = (app.config.editor.scroll_off as usize).min((height - 1) / 2);
     let cache = app.cache.borrow();
     let c = app.buffer.cursor;
-    let (top, row, total) = (app.scroll_hint(), cache.locate(c.line, c.col).0, cache.total_rows());
+    let (top, row, total) = (app.scroll_hint(), frame::scroll_cursor_position(app, &cache, c).0, cache.total_rows());
     let lo = if top == 0 { 0 } else { top + pad };
     let hi = top + height - 1 - pad;
     lo <= row && (row <= hi || top + height >= total)
