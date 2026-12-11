@@ -184,6 +184,7 @@ impl App {
             match self.mode {
                 Mode::Insert => CursorShape::parse(&c.insert).unwrap_or(CursorShape::Block),
                 Mode::Visual | Mode::VisualLine => CursorShape::parse(&c.visual).unwrap_or(CursorShape::Block),
+                Mode::Normal if self.picture_caret.get() => CursorShape::Block,
                 _ => CursorShape::parse(&c.normal).unwrap_or(CursorShape::Block),
             }
         };

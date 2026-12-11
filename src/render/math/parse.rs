@@ -1,4 +1,4 @@
-use super::boxes::{grid, Align, Grid, MathBox};
+use super::boxes::{grid, stack_rows, Align, Grid, MathBox};
 use super::symbols::{accent_command, big_operator, env_delims, math_escape, symbol, text_of, MathAlphabet, OPERATORS};
 use crate::render::conceal::render_latex;
 
@@ -28,6 +28,7 @@ fn token(input: &str) -> (Token<'_>, &str) {
 
 pub(super) struct Parser<'a> {
     rest: &'a str,
+    len: usize,
     width: usize,
 }
 
@@ -94,7 +95,7 @@ impl Atom {
 
 impl<'a> Parser<'a> {
     pub fn new(tex: &'a str, width: usize) -> Self {
-        Self { rest: tex, width }
+        Self { rest: tex, len: tex.len(), width }
     }
 
     fn peek(&self) -> Token<'a> {
@@ -247,7 +248,8 @@ impl<'a> Parser<'a> {
         if depth > MAX_DEPTH {
             return None;
         }
-        match self.next() {
+        let origin = self.len - self.rest.trim_start().len();
+        let mut atom = match self.next() {
             Token::Char('{') => {
                 let value = self.sequence(depth + 1, script, None)?;
                 self.take(Token::Char('}')).then_some(Atom::boxed(value))
@@ -256,7 +258,11 @@ impl<'a> Parser<'a> {
             Token::Char('-') if !script => Some(Atom::text("−")),
             Token::Char(c) => Some(Atom::text(c.encode_utf8(&mut [0; 4]))),
             Token::Command(name) => self.command(name, depth + 1, script),
+        }?;
+        for row in &mut atom.box_.origins {
+            *row = row.or(Some(origin));
         }
+        Some(atom)
     }
 
     fn command(&mut self, name: &str, depth: usize, script: bool) -> Option<Atom> {
@@ -485,9 +491,7 @@ fn center_rows(mut equations: Vec<MathBox>) -> MathBox {
         return equations.pop().expect("one equation");
     }
     let width = equations.iter().map(|equation| equation.width).max().unwrap_or(0);
-    let rows: Vec<_> = equations.into_iter().flat_map(|equation| equation.pad(width, Align::Center).rows).collect();
-    let baseline = (rows.len() - 1) / 2;
-    MathBox { width, baseline, rows }
+    stack_rows(equations.into_iter().map(|equation| equation.pad(width, Align::Center)), width)
 }
 
 fn one_line(text: &str) -> String {

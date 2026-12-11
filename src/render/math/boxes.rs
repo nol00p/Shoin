@@ -5,6 +5,7 @@ pub(super) struct MathBox {
     pub width: usize,
     pub baseline: usize,
     pub rows: Vec<String>,
+    pub origins: Vec<Option<usize>>,
 }
 
 #[derive(Clone, Copy)]
@@ -17,7 +18,7 @@ pub(super) enum Align {
 impl MathBox {
     pub fn text(text: impl Into<String>) -> Self {
         let text = text.into();
-        Self { width: text.chars().map(|c| cell_width(c, 1)).sum(), baseline: 0, rows: vec![text] }
+        Self { width: text.chars().map(|c| cell_width(c, 1)).sum(), baseline: 0, rows: vec![text], origins: vec![None] }
     }
 
     fn descent(&self) -> usize {
@@ -32,9 +33,13 @@ impl MathBox {
         let baseline = parts.iter().map(|part| part.baseline).max().unwrap_or(0);
         let descent = parts.iter().map(Self::descent).max().unwrap_or(0);
         let mut rows = vec![String::new(); baseline + descent + 1];
+        let mut origins = vec![None; rows.len()];
         for part in parts {
             let start = baseline - part.baseline;
             let part_height = part.rows.len();
+            for (origin, part_origin) in origins[start..start + part_height].iter_mut().zip(part.origins) {
+                *origin = origin.or(part_origin);
+            }
             let (before, rest) = rows.split_at_mut(start);
             for (row, content) in rest[..part_height].iter_mut().zip(part.rows) {
                 row.push_str(&content);
@@ -46,7 +51,7 @@ impl MathBox {
                 }
             }
         }
-        Some(Self { width, baseline, rows })
+        Some(Self { width, baseline, rows, origins })
     }
 
     pub fn pad(mut self, width: usize, align: Align) -> Self {
@@ -69,15 +74,19 @@ impl MathBox {
         let width = [&above, &below].into_iter().flatten()
             .map(|part| part.width).fold(center.width, usize::max);
         let mut rows = Vec::new();
+        let mut origins = Vec::new();
         if let Some(top) = above {
+            origins.extend(top.origins.iter().copied());
             rows.extend(top.pad(width, Align::Center).rows);
         }
         let baseline = rows.len() + center.baseline;
+        origins.extend(center.origins.iter().copied());
         rows.extend(center.pad(width, Align::Center).rows);
         if let Some(bottom) = below {
+            origins.extend(bottom.origins.iter().copied());
             rows.extend(bottom.pad(width, Align::Center).rows);
         }
-        Self { width, baseline, rows }
+        Self { width, baseline, rows, origins }
     }
 
     pub fn fraction(top: Self, bottom: Self) -> Self {
@@ -90,7 +99,7 @@ impl MathBox {
             return None;
         }
         let map = if upper { superscript_char } else { subscript_char };
-        self.rows[0].chars().map(map).collect::<Option<String>>().map(Self::text)
+        self.rows[0].chars().map(map).collect::<Option<String>>().map(|text| Self { origins: self.origins.clone(), ..Self::text(text) })
     }
 
     pub fn side_scripts(self, upper: Option<Self>, lower: Option<Self>, limit: usize) -> Option<Self> {
@@ -120,6 +129,7 @@ impl MathBox {
         }
 
         let baseline = index.rows.len() + self.baseline;
+        let origins = index.origins.iter().chain(&self.origins).copied().collect();
         let mut rows = index.pad(prefix, Align::Right).rows;
         // The index's last row shares the bar. Taller indices extend above it.
         let (bar, above_bar) = rows.split_last_mut()?;
@@ -140,7 +150,7 @@ impl MathBox {
                 rows.push(format!("{left}{indent}╱{gap}{argument} "));
             }
         }
-        Some(Self { width, baseline, rows })
+        Some(Self { width, baseline, rows, origins })
     }
 
     pub fn enclose(self, open: &str, close: &str, limit: usize) -> Option<Self> {
@@ -175,7 +185,7 @@ fn delimiter(glyph: &str, height: usize, baseline: usize) -> MathBox {
     if height > 2 {
         rows[height / 2] = middle.into();
     }
-    MathBox { width: top.chars().map(|c| cell_width(c, 1)).sum(), baseline, rows }
+    MathBox { width: top.chars().map(|c| cell_width(c, 1)).sum(), baseline, rows, origins: vec![None; height] }
 }
 
 pub(super) fn grid(equations: Vec<Vec<MathBox>>, kind: Grid, limit: usize) -> Option<MathBox> {
@@ -194,7 +204,7 @@ pub(super) fn grid(equations: Vec<Vec<MathBox>>, kind: Grid, limit: usize) -> Op
     if width > limit {
         return None;
     }
-    let mut rows = Vec::new();
+    let mut equations_box = Vec::new();
     for equation in equations {
         let mut cells = equation.into_iter();
         let mut parts = Vec::new();
@@ -210,14 +220,25 @@ pub(super) fn grid(equations: Vec<Vec<MathBox>>, kind: Grid, limit: usize) -> Op
             let cell = cells.next().unwrap_or_else(|| MathBox::text(""));
             parts.push(cell.pad(cell_width, align));
         }
-        rows.extend(MathBox::join(parts, limit)?.rows);
+        equations_box.push(MathBox::join(parts, limit)?);
     }
-    let baseline = (rows.len() - 1) / 2;
-    Some(MathBox { width, baseline, rows })
+    Some(stack_rows(equations_box, width))
 }
 
 pub(super) enum Grid {
     Centered,
     Cases,
     Aligned,
+}
+
+/// Stack equation rows that already have a common width.
+pub(super) fn stack_rows(equations: impl IntoIterator<Item = MathBox>, width: usize) -> MathBox {
+    let mut rows = Vec::new();
+    let mut origins = Vec::new();
+    for equation in equations {
+        rows.extend(equation.rows);
+        origins.extend(equation.origins);
+    }
+    let baseline = (rows.len() - 1) / 2;
+    MathBox { width, baseline, rows, origins }
 }

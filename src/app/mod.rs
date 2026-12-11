@@ -248,6 +248,9 @@ pub struct App {
     /// Last cursor shape pushed to the terminal, so we only re-emit the escape
     /// on an actual mode change rather than every frame.
     cursor_shape: Option<CursorShape>,
+    /// The last frame drew the Normal-mode caret on a picture (a Mermaid
+    /// PNG), where it is always a block, as a bar would not show on it.
+    pub(crate) picture_caret: std::cell::Cell<bool>,
 
     /// Whether a non-default cursor color is currently set (Command mode paints
     /// the caret blue). Tracked so we only emit the escape on change.
@@ -273,8 +276,8 @@ pub struct App {
     /// An edit was just refused in read-only mode, so an `i` now means "let
     /// me edit" rather than being refused again.
     edit_offered: bool,
-    /// Where read-only mode's view starts, by pane: the row each was
-    /// scrolled to, kept by line, and the cursor parked for it.
+    /// The row kept in each pane, for read-only scrolling and the Normal
+    /// cursor inside a drawn block.
     reading: HashMap<PaneId, frame::ReadingTop>,
     /// Where the last search in read-only mode landed. While the cursor
     /// stays where the landing parked it, in the pane and document searched,
@@ -900,6 +903,7 @@ fn set_cursor_color(rgb: Option<(u8, u8, u8)>) {
 // The `impl App` blocks, by area (split from one file, 2026-11).
 mod paint;
 mod mouse;
+mod drawn_blocks;
 mod disk;
 mod paste;
 mod help;
@@ -1016,6 +1020,7 @@ impl App {
             flash: startup_flash,
             quit: false,
             cursor_shape: None,
+            picture_caret: std::cell::Cell::new(false),
             cursor_colored: false,
             pending: Pending::default(),
             escape_run: 0,
@@ -1115,7 +1120,6 @@ impl App {
             self.sync_folds();
             self.refresh_focus();
             let Some(frame) = crate::recover::frame() else { return Ok(crate::recover::Ended::Stopped) };
-            self.sync_cursor_shape();
             if self.needs_redraw {
                 let blanks = {
                     let snapshot = &*self;
@@ -1139,6 +1143,7 @@ impl App {
                 self.paint_images(places);
                 self.needs_redraw = false;
             }
+            self.sync_cursor_shape();
             drop(frame);
             self.step()?;
         }
@@ -1536,6 +1541,12 @@ impl App {
             // is where the cursor already was.
             self.forget_reading();
         }
+        if !self.view && self.move_drawn_block(m, count) {
+            return;
+        }
+        if !self.view && matches!(m, Motion::Up | Motion::Down | Motion::BufferStart | Motion::BufferEnd | Motion::GotoLine(_)) {
+            self.forget_reading();
+        }
         if self.fold_move(m, count) {
             return;
         }
@@ -1745,6 +1756,7 @@ impl App {
             | Action::OpenBelow
             | Action::OpenAbove) => {
                 let line = matches!(action, Action::OpenBelow | Action::OpenAbove);
+                self.prepare_drawn_edit();
                 self.apply_action(action);
                 if count > 1 && self.mode == Mode::Insert {
                     let start = self.buffer.char_index(self.buffer.cursor);
@@ -2313,3 +2325,6 @@ mod tex_math_tests;
 
 #[cfg(test)]
 mod perf;
+
+#[cfg(test)]
+mod reveal_block_tests;

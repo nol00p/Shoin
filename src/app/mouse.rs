@@ -69,9 +69,15 @@ impl App {
                     (false, true) => shown.1,
                     (false, false) => crate::render::conceal::ActiveSet::none(),
                 };
-                let located = frame::locate_click(self, area, m.column, m.row);
+                let located = frame::locate_click_with_row(self, area, m.column, m.row);
                 self.active = focused;
-                if let Some(cursor) = located {
+                if let Some((cursor, drawn)) = located {
+                    if !self.view {
+                        self.forget_reading();
+                        if let Some(top) = drawn {
+                            self.reading.insert(self.focus_pane, top);
+                        }
+                    }
                     self.buffer.cursor = cursor;
                     // Typing goes on here as a new session (`focus_pane_id`):
                     // its undo step starts at the click.

@@ -221,6 +221,43 @@ fn block_from(blocks: &BlockCache, start: usize, n: usize) -> Result<Range<usize
     }
 }
 
+/// A normalized display formula and the source line for each run of bytes.
+/// TeX preprocessing can remove comments and metadata spanning several lines.
+#[derive(Default)]
+pub(super) struct MathSource {
+    pub(super) text: String,
+    lines: Vec<(usize, usize)>,
+}
+
+impl MathSource {
+    pub(super) fn push(&mut self, text: &str, line: usize) {
+        if text.is_empty() {
+            return;
+        }
+        if self.lines.last().is_none_or(|&(_, previous)| previous != line) {
+            self.lines.push((self.text.len(), line));
+        }
+        self.text.push_str(text);
+    }
+
+    pub(super) fn line_at(&self, offset: usize) -> usize {
+        let after = self.lines.partition_point(|&(start, _)| start <= offset);
+        self.lines.get(after.saturating_sub(1)).map_or(0, |&(_, line)| line)
+    }
+
+    pub(super) fn copy(&mut self, source: &Self, span: Range<usize>) {
+        let mut start = span.start;
+        let after = source.lines.partition_point(|&(offset, _)| offset <= start);
+        let mut line = source.line_at(start);
+        for &(offset, next_line) in source.lines[after..].iter().take_while(|&&(offset, _)| offset < span.end) {
+            self.push(&source.text[start..offset], line);
+            start = offset;
+            line = next_line;
+        }
+        self.push(&source.text[start..span.end], line);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

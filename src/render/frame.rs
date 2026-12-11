@@ -47,6 +47,7 @@ pub(crate) fn render_with_picture_height(frame: &mut Frame, app: &App, picture_r
     // Recomputed every frame: an overlay that closed must stop withholding the
     // pictures it was covering.
     app.overlay.set(None);
+    app.picture_caret.set(false);
     app.images.borrow_mut().clear();
     app.image_payloads.borrow_mut().clear();
     let cfg = &app.config;
@@ -183,6 +184,7 @@ pub(crate) fn render_with_picture_height(frame: &mut Frame, app: &App, picture_r
         let prompt = prompt_label(app, p);
         render_command_box(frame, app, p.kind.title(), &prompt, &p.input, ea);
     } else if tree_focused {
+        app.picture_caret.set(false);
         // caret set by render_tree
     } else if let Mode::Command(buf) = &app.mode {
         render_command_box(frame, app, " command ", ":", buf, ea);
@@ -320,8 +322,13 @@ fn render_pane(
         Cursor::new(line, pane.cursor.col.min(doc.buffer.line_len(line)))
     };
     let (cursor_row, cursor_offset) = cache.locate(cursor.line, cursor.col);
+    let shown_row = if focused || app.view {
+        view_row(app, &cache, cursor, cursor_row, app.reading_top(pane.id))
+    } else {
+        cursor_row
+    };
     let top = scroll_offset(
-        view_row(app, &cache, cursor, cursor_row, app.reading_top(pane.id)),
+        shown_row,
         scroll_end(app, doc.buffer.last_line(), &cache),
         &lay,
         &cfg.layout,
@@ -546,6 +553,24 @@ fn render_pane(
     // the source does not name a cell on screen, and there is nothing to type.
     if !focused || app.view {
         return None;
+    }
+    if let Some((line, index)) = drawn_row(&cache, shown_row) {
+        if app.cursor_line_rendered() {
+            let y = shown_row.checked_sub(top)?;
+            if y >= usize::from(lay.height) {
+                return None;
+            }
+            let y = text_area.y + y as u16;
+            if let Some(picture) = app.images.borrow().iter().find(|picture| {
+                picture.line == line && text_area.x <= picture.x && picture.x < text_area.right()
+                    && (picture.y..picture.y.saturating_add(picture.shown)).contains(&y)
+            }) {
+                app.picture_caret.set(true);
+                return Some(Position::new(picture.x, y));
+            }
+            let pad = cache.display_row(line, index).map_or(0, |(pad, _)| pad as u16);
+            return Some(Position::new(text_area.x + pad, y));
+        }
     }
     let screen_row = cursor_row.saturating_sub(top);
     if screen_row >= lay.height as usize {
@@ -1651,17 +1676,16 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Curs
     Some((new_top, Cursor::new(line, col.min(len))))
 }
 
-/// Where read-only mode's view starts in one pane. Kept by line, not by
-/// row, so a reflow of the lines above it (a resize) leaves the view where
-/// it was within its own line: on the same row of a laid-out block, on the
-/// same words of a wrapped line.
+/// A pane's position within a line's drawing. Read-only mode uses it for
+/// the viewport top, Normal mode for the cursor inside a drawn block.
+/// A reflow above it leaves it at the same place within that line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadingTop {
-    /// The cursor parked for it: on the row's line, at the source column of
-    /// its first character, or at the start of a line whose rows have no
-    /// columns of their own (a laid-out display block's, an embed's, line
-    /// spacing's). While the cursor is still this one, the view starts here.
+    /// The source position paired with this row. In read-only mode a drawn
+    /// block parks on its opener, while Normal mode parks on the row's source.
     pub cursor: Cursor,
+    /// The line that owns the drawing, which may be the source block's opener.
+    line: usize,
     /// Which of the line's rows it is, line spacing's included.
     within: usize,
     /// For a row of the line's text, the column of the drawn text it starts
@@ -1676,7 +1700,7 @@ fn reading_top(cache: &RenderCache, row: usize, tab: usize) -> Option<ReadingTop
     let within = row - cache.line_span(line).start;
     let text = r.editable && !r.is_spacer();
     let col = if text { source_col(cache, line, r.start_col, tab) } else { 0 };
-    Some(ReadingTop { cursor: Cursor::new(line, col), within, col: text.then_some(r.start_col) })
+    Some(ReadingTop { cursor: Cursor::new(line, col), line, within, col: text.then_some(r.start_col) })
 }
 
 /// Edit mode's [`ReadingTop`] for a view that starts at `row`, kept from
@@ -1689,13 +1713,13 @@ fn anchor_at(cache: &RenderCache, row: usize) -> Option<ReadingTop> {
     let line = r.line();
     let within = row - cache.line_span(line).start;
     let text = r.editable && !r.is_spacer();
-    Some(ReadingTop { cursor: Cursor::new(line, 0), within, col: text.then_some(r.start_col) })
+    Some(ReadingTop { cursor: Cursor::new(line, 0), line, within, col: text.then_some(r.start_col) })
 }
 
 /// The row a [`ReadingTop`] stands for in the rows as they are now. `None`
 /// once its line takes no rows (folded away, or gone).
 fn kept_row(cache: &RenderCache, top: &ReadingTop) -> Option<usize> {
-    let line = top.cursor.line;
+    let line = top.line;
     let span = cache.line_span(line);
     if span.is_empty() {
         return None;
@@ -1756,7 +1780,7 @@ fn anchored_top(app: &App, cache: &RenderCache, pane: &crate::render::pane::Pane
     let Some(ScrollAnchor { at, span: was, .. }) = anchors.get(&pane.id).filter(|a| a.row == row && a.doc == pane.doc) else {
         return row;
     };
-    let line = at.cursor.line;
+    let line = at.line;
     if cache.entry(line).is_none() {
         return row; // the text under it is gone
     }
@@ -1790,22 +1814,145 @@ pub struct ScrollAnchor {
     span: std::ops::Range<usize>,
 }
 
-/// The row `scroll_offset` is to keep in view: the cursor's own, except in
-/// read-only mode, where the view's top is where the reader scrolled to.
-///
-/// Read-only mode makes the cursor the top of the screen, but a display
-/// block laid out over many rows, an embed and the air of line spacing
-/// have a single cursor position for all their rows. So the top the
-/// reader scrolled to, `kept`, stands as long as the cursor is the one
-/// parked for it; a cursor moved anywhere else puts its own row on top,
-/// and so does a jump that lands on the same one (`App::forget_reading`).
+/// The row to keep in view. A reader keeps the row they scrolled to.
+/// A Normal-mode cursor keeps its drawn row while it remains on that
+/// row's source line. A jump can discard the saved row even when it lands
+/// on the same source position (`App::forget_reading`).
 fn view_row(app: &App, cache: &RenderCache, cursor: Cursor, cursor_row: usize, kept: Option<ReadingTop>) -> usize {
-    match kept {
-        Some(top) if app.view && (top.cursor.line, top.cursor.col) == (cursor.line, cursor.col) => {
-            kept_row(cache, &top).unwrap_or(cursor_row)
-        }
-        _ => cursor_row,
+    if app.view {
+        return kept.filter(|top| (top.cursor.line, top.cursor.col) == (cursor.line, cursor.col))
+            .and_then(|top| kept_row(cache, &top)).unwrap_or(cursor_row);
     }
+    if !app.cursor_line_rendered() {
+        return cursor_row;
+    }
+    if let Some(row) = kept.filter(|top| top.cursor.line == cursor.line).and_then(|top| kept_row(cache, &top)) {
+        if drawn_row(cache, row).is_some_and(|(line, index)| {
+            cache.drawn_source_line(line, index) == cursor.line
+        }) {
+            return row;
+        }
+    }
+    // A source jump or Esc from Insert can land inside a block. Find the
+    // drawing's row for that source line when one exists.
+    let first = cache.line_span(cursor.line).start;
+    if drawn_row(cache, first).is_some_and(|(line, _)| line == cursor.line) {
+        return first;
+    }
+    if let Some((line, _)) = drawn_row(cache, cursor_row) {
+        if cursor.line > line {
+            for row in cache.line_span(line) {
+                if drawn_row(cache, row).is_some_and(|(_, index)| cache.drawn_source_line(line, index) == cursor.line) {
+                    return row;
+                }
+            }
+        }
+    }
+    cursor_row
+}
+
+/// The line and row index of `row` when it is a drawn block's row, not
+/// one of text: a laid-out math row, a diagram's, an embed's.
+fn drawn_row(cache: &RenderCache, row: usize) -> Option<(usize, usize)> {
+    let visual = cache.row(row)?;
+    let line = visual.line();
+    let index = visual.embedded()?;
+    // A renderer diagnostic sits above raw Mermaid, and is not navigable
+    // as a block row. It has no matching math, diagram or expansion row.
+    cache.diagram_status(line).is_none().then_some((line, index))
+}
+
+/// The [`ReadingTop`] that keeps the cursor on drawn `row`, its cursor at
+/// the start of the row's source line.
+fn drawn_top(cache: &RenderCache, row: usize, tab: usize) -> Option<ReadingTop> {
+    let (line, index) = drawn_row(cache, row)?;
+    let mut top = reading_top(cache, row, tab)?;
+    top.cursor = Cursor::new(cache.drawn_source_line(line, index), 0);
+    Some(top)
+}
+
+/// `j`, `k`, `gg` and `G` in Normal mode when they start on, pass through
+/// or end on a drawn block's rows (laid-out math, a Mermaid diagram, an
+/// expanded embed): each drawn row counts as a line, the other lines once
+/// each, spacing not at all. The cursor goes to the row's source line
+/// ([`RenderCache::drawn_source_line`]) and the [`ReadingTop`] returned
+/// keeps the row itself. `None` when no drawn row is touched, so the motion
+/// is made as on the source.
+pub(crate) fn drawn_motion(
+    app: &App, area: Rect, motion: crate::text::motion::Motion, count: usize,
+) -> Option<(Cursor, Option<ReadingTop>)> {
+    use crate::text::motion::Motion;
+    let down = match motion {
+        Motion::Down | Motion::BufferEnd => true,
+        Motion::Up | Motion::BufferStart => false,
+        _ => return None,
+    };
+    let rect = focused_rect(app, area)?;
+    if rect.width == 0 || rect.height == 0 {
+        return None;
+    }
+    let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    let mut cache = app.cache.borrow_mut();
+    cache.sync(app, lay.measure);
+    let cursor = app.buffer.cursor;
+    let tab = app.config.editor.tab_width;
+    let first = cache.line_rows(0).0;
+    let last = cache.line_rows(app.buffer.last_line()).1;
+    let row = cache.locate(cursor.line, cursor.col).0;
+    let mut row = view_row(app, &cache, cursor, row, app.reading_top(app.focus_pane));
+    if matches!(motion, Motion::BufferStart | Motion::BufferEnd) {
+        let target = if down { last } else { first };
+        let top = drawn_top(&cache, target, tab)?;
+        return Some((top.cursor, Some(top)));
+    }
+    let on_block = |row| drawn_row(&cache, row).is_some();
+    let mut touched = on_block(row);
+    for _ in 0..count {
+        let visual = cache.row(row)?;
+        let (start, end) = cache.line_rows(visual.line());
+        let next = if down {
+            if on_block(row) { row + 1 } else { end + 1 }
+        } else {
+            let pivot = if on_block(row) { row } else { start };
+            let Some(prev) = pivot.checked_sub(1) else { break };
+            prev
+        };
+        let mut next = next;
+        while cache.row(next).is_some_and(|row| row.is_spacer()) {
+            let Some(step) = (if down { next.checked_add(1) } else { next.checked_sub(1) }) else { break };
+            next = step;
+        }
+        if !(first..=last).contains(&next) {
+            break;
+        }
+        row = next;
+        touched |= on_block(row);
+    }
+    if !touched {
+        return None;
+    }
+    if let Some(top) = drawn_top(&cache, row, tab) {
+        return Some((top.cursor, Some(top)));
+    }
+    let top = reading_top(&cache, row, tab)?;
+    let distance = cursor.line.abs_diff(top.cursor.line);
+    let target = crate::text::motion::resolve(&app.buffer, motion, distance, 1, false, tab)
+        .map_or(cursor, |resolved| resolved.target);
+    Some((target, None))
+}
+
+/// Resolve an unparked cursor on a drawn block to the source of the row
+/// it points at before Insert changes the index.
+pub(crate) fn drawn_edit_line(app: &App, area: Rect) -> Option<usize> {
+    let rect = focused_rect(app, area)?;
+    let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    let mut cache = app.cache.borrow_mut();
+    cache.sync(app, lay.measure);
+    let cursor = app.buffer.cursor;
+    let (row, _) = cache.locate(cursor.line, cursor.col);
+    let row = view_row(app, &cache, cursor, row, app.reading_top(app.focus_pane));
+    let (line, index) = drawn_row(&cache, row)?;
+    Some(cache.drawn_source_line(line, index))
 }
 
 /// The rows `scroll_offset` may scroll through. In read-only mode they end
@@ -1877,6 +2024,7 @@ pub fn cursor_line_at(app: &App, area: Rect, to: crate::input::action::ScrollTo)
     let pad = (cfg.editor.scroll_off as usize).min(height.saturating_sub(1) / 2);
     let (first, last) = cache.line_rows(app.buffer.cursor.line);
     let (cursor_row, _) = cache.locate(app.buffer.cursor.line, app.buffer.cursor.col);
+    let cursor_row = view_row(app, &cache, app.buffer.cursor, cursor_row, app.reading_top(app.focus_pane));
     let top = match to {
         ScrollTo::Top => first.saturating_sub(pad),
         ScrollTo::Middle => ((first + last) / 2).saturating_sub(height.saturating_sub(1) / 2),
@@ -1916,7 +2064,12 @@ pub fn pane_at(app: &App, area: Rect, col: u16, row: u16) -> Option<crate::rende
 ///
 /// The caller is expected to have focused the clicked pane first (`pane_at`),
 /// so this reads the focused pane's geometry and document.
+#[cfg(test)]
 pub fn locate_click(app: &App, area: Rect, col: u16, row: u16) -> Option<Cursor> {
+    locate_click_with_row(app, area, col, row).map(|(cursor, _)| cursor)
+}
+
+pub(crate) fn locate_click_with_row(app: &App, area: Rect, col: u16, row: u16) -> Option<(Cursor, Option<ReadingTop>)> {
     locate(app, area, col, row, false)
 }
 
@@ -1926,10 +2079,10 @@ pub fn locate_click(app: &App, area: Rect, col: u16, row: u16) -> Option<Cursor>
 /// is level with — freezing at the last cell that happened to be inside reads
 /// as the drag having broken.
 pub fn locate_drag(app: &App, area: Rect, col: u16, row: u16) -> Option<Cursor> {
-    locate(app, area, col, row, true)
+    locate(app, area, col, row, true).map(|(cursor, _)| cursor)
 }
 
-fn locate(app: &App, area: Rect, col: u16, row: u16, clamp: bool) -> Option<Cursor> {
+fn locate(app: &App, area: Rect, col: u16, row: u16, clamp: bool) -> Option<(Cursor, Option<ReadingTop>)> {
     let cfg = &app.config;
     let rect = focused_rect(app, area)?;
     // A pane squeezed to nothing (a tiny terminal, a split in a narrow one) has
@@ -1989,7 +2142,12 @@ fn locate(app: &App, area: Rect, col: u16, row: u16, clamp: bool) -> Option<Curs
     // in another file. It selects the `![[…]]` line that produced it, which is
     // the only thing here the reader can actually edit.
     if !vr.editable {
-        return Some(Cursor::new(line, 0));
+        if !app.view && app.cursor_line_rendered() && app.line_rendered(line) {
+            if let Some(top) = drawn_top(&cache, top + screen_row, cfg.editor.tab_width) {
+                return Some((top.cursor, Some(top)));
+            }
+        }
+        return Some((Cursor::new(line, 0), None));
     }
 
     // Use the same row origin as the renderer.
@@ -2032,7 +2190,7 @@ fn locate(app: &App, area: Rect, col: u16, row: u16, clamp: bool) -> Option<Curs
         display_col = vr.end_col.saturating_sub(1).max(vr.start_col);
     }
 
-    Some(Cursor::new(line, source_col(&cache, line, display_col, tab)))
+    Some((Cursor::new(line, source_col(&cache, line, display_col, tab)), None))
 }
 
 /// A centered floating input for `:` commands — the spotlight box. Drawn last,
