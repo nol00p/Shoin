@@ -403,6 +403,7 @@ pub struct App {
     /// Markers a change kept around what it replaced, taken back on Esc
     /// when nothing was typed ([`rendered_ops::KeptPair`]).
     kept_pair: Option<rendered_ops::KeptPair>,
+    rendered_change: bool,
 
     /// User `[keys.*]` bindings overlaid on the built-in grammar.
     keymap: Keymap,
@@ -1057,6 +1058,7 @@ impl App {
             replaying_insert: false,
             cc_indent: None,
             kept_pair: None,
+            rendered_change: false,
             keymap,
             image_protocol: crate::image::detect(),
             images: std::cell::RefCell::new(Vec::new()),

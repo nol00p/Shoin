@@ -330,6 +330,7 @@ impl App {
         self.escape_since = None;
         self.repeat_insert();
         self.drop_unused_markers();
+        self.rendered_change = false;
         let goal = self.drop_unused_indent();
         if step_back && self.buffer.cursor.col > 0 {
             let col = self.buffer.cursor.col - 1;

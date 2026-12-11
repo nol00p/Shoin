@@ -302,6 +302,7 @@ impl App {
         self.insert_repeat = None;
         self.cc_indent = None;
         self.kept_pair = None;
+        self.rendered_change = false;
         self.mode = Mode::Insert;
         self.touch_status();
     }

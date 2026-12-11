@@ -22,15 +22,32 @@ use crate::text::markers::{self, Marks, Span};
 /// word keeps its `**`), with typing going between them. If the insert
 /// session ends with nothing typed, they are taken back, so no empty
 /// `****` is left.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct KeptPair {
     /// Char index where typing goes: the opening markers end here.
     at: usize,
     /// The opening markers' length before `at`, the closing ones' after.
     open: usize,
     close: usize,
-    /// The revision the change left: anything typed moves it.
-    revision: u64,
+    empty: ropey::Rope,
+}
+
+struct ProjectedLine {
+    cols: Vec<usize>,
+    len: usize,
+}
+
+struct OperatorView {
+    buffer: Buffer,
+    first: usize,
+    lines: Vec<ProjectedLine>,
+}
+
+impl OperatorView {
+    fn source(&self, at: Cursor) -> Cursor {
+        let line = &self.lines[at.line];
+        Cursor::new(self.first + at.line, line.cols.get(at.col).copied().unwrap_or(line.len))
+    }
 }
 
 impl App {
@@ -85,23 +102,28 @@ impl App {
                 tab_width: self.config.editor.tab_width,
             },
         );
-        let spans: Vec<Span> = inline.iter().map(|s| Span::new(s.outer.clone(), s.inner.clone())).collect();
-        let in_span = |r: &Range<usize>| spans.iter().any(|s| s.outer.start <= r.start && r.end <= s.outer.end);
+        let mut spans: Vec<Span> = inline.iter().map(|s| Span::new(s.outer.clone(), s.inner.clone())).collect();
+        spans.sort_by_key(|s| (s.outer.start, std::cmp::Reverse(s.outer.end)));
         let mut marks = Marks::default();
-        // The opening structure runs on over the blanks after it, which a
-        // list marker may leave drawn (`- ` as `• `): they are its.
         if let Some(body) = map.body_start(&source) {
             marks.keep.push(0..body);
         }
+        let mut covered = 0;
+        let mut spans_in_order = spans.iter().peekable();
         for op in &map.ops {
             let r = op.range().clone();
-            match op {
-                // Inline text drawn as something else: one thing.
-                Conceal::Replace { .. } if in_span(&r) => marks.atoms.push(r),
-                _ if in_span(&r) => {}
-                // What the map hides or replaces outside every span is
-                // structure too.
-                _ => marks.keep.push(r),
+            while spans_in_order.peek().is_some_and(|s| s.outer.start <= r.start) {
+                covered = covered.max(spans_in_order.next().unwrap().outer.end);
+            }
+            if r.end <= covered {
+                if let Conceal::Replace { text, .. } = op {
+                    if let Some(glyph) = text.chars().next() {
+                        marks.glyphs.insert(r.start, glyph);
+                    }
+                    marks.atoms.push(r);
+                }
+            } else {
+                marks.keep.push(r);
             }
         }
         marks.spans = spans;
@@ -145,6 +167,7 @@ impl App {
         let l1 = self.buffer.rope.char_to_line(start);
         let l2 = self.buffer.rope.char_to_line(end - 1);
         let mut delete: Vec<Range<usize>> = Vec::new();
+        let mut inserts = Vec::new();
         let mut seen: Vec<Range<usize>> = Vec::new();
         let mut text = String::new();
         let mut kept = Vec::new();
@@ -162,12 +185,16 @@ impl App {
             }
             let cut = markers::cut(&chars, &marks, from..to, change && line == l1);
             delete.extend(cut.delete.iter().map(|r| r.start + base..r.end + base));
-            // What a case operator changes: the text seen, an atom whole.
-            for c in markers::visible(&marks, from..to) {
-                let end = marks.atoms.iter().find(|r| r.start == c).map_or(c + 1, |r| r.end);
-                match seen.last_mut() {
-                    Some(last) if last.end == c + base => last.end = end + base,
-                    _ => seen.push(c + base..end + base),
+            inserts.extend(cut.insert.into_iter().map(|(at, text)| (base + at, text)));
+            // Case changes touch visible text, leaving replacement atoms alone.
+            if matches!(op, Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase) {
+                for c in markers::visible(&marks, from..to) {
+                    if marks.glyphs.contains_key(&c) { continue; }
+                    let end = c + 1;
+                    match seen.last_mut() {
+                        Some(last) if last.end == c + base => last.end = end + base,
+                        _ => seen.push(c + base..end + base),
+                    }
                 }
             }
             text.push_str(&cut.text);
@@ -175,9 +202,10 @@ impl App {
                 kept = cut.kept;
             }
             // The line break, when the range runs past it.
-            if base + len < end && line < l2 {
-                delete.push(base + len..base + len + 1);
-                text.push('\n');
+            let break_end = end.min(self.buffer.rope.line_to_char(line + 1));
+            if base + len < break_end {
+                delete.push(base + len..break_end);
+                text.extend(self.buffer.rope.slice(base + len..break_end).chars());
             }
         }
         let lo = self.idx_to_cursor(start);
@@ -192,6 +220,7 @@ impl App {
                     // Markers only: nothing seen to take.
                     if change {
                         self.change_nothing(lo, false);
+                        self.rendered_change = true;
                     } else {
                         self.buffer.record_unchanged(lo, false);
                         self.buffer.cursor = lo;
@@ -203,15 +232,33 @@ impl App {
                 for r in delete.iter().rev() {
                     self.buffer.delete_chars(r.start, r.end);
                 }
+                let mut ahead = 0;
+                let mut ranges = delete.iter().peekable();
+                let mut removed = 0;
+                let mapped = inserts.into_iter().map(|(col, markers)| {
+                    while ranges.peek().is_some_and(|r| r.end <= col) {
+                        removed += ranges.next().unwrap().len();
+                    }
+                    let within = ranges.peek().map_or(0, |r| col.saturating_sub(r.start));
+                    if col <= start {
+                        ahead += markers.chars().count();
+                    }
+                    (col - removed - within, markers)
+                }).collect::<Vec<_>>();
+                for (col, markers) in mapped.into_iter().rev() {
+                    let at = self.idx_to_cursor(col);
+                    self.buffer.insert_str(at, &markers);
+                }
                 self.store_register(text, false, true);
-                let at = start - before;
+                let at = start - before + ahead;
                 self.buffer.cursor = self.idx_to_cursor(at);
                 if change {
                     self.enter_insert();
+                    self.rendered_change = true;
                     if !kept.is_empty() {
                         let open = kept.iter().map(|(o, _)| o.chars().count()).sum();
                         let close = kept.iter().map(|(_, c)| c.chars().count()).sum();
-                        self.kept_pair = Some(KeptPair { at, open, close, revision: self.buffer.revision });
+                        self.kept_pair = Some(KeptPair { at, open, close, empty: self.buffer.rope.clone() });
                     }
                 } else {
                     self.settle_on_seen();
@@ -238,48 +285,113 @@ impl App {
         true
     }
 
-    /// Where `m` takes an operator from the cursor on a rendered line, made
-    /// over the text as seen, as the cursor makes it there
-    /// ([`App::rendered_move`]): `dl` takes the next character seen, `dw`
-    /// on a bold word goes on past its hidden closing `**` to the next
-    /// word. `None` for any other motion, on a line showing its source, or
-    /// when the motion leaves the line, which is then resolved as on raw
-    /// text.
-    pub(super) fn rendered_operator_target(&mut self, m: Motion, count: usize) -> Option<motion::MotionResult> {
+    /// Project a window of lines for the existing motion and word-object resolvers.
+    fn project_operator(&mut self, first: usize, last: usize) -> OperatorView {
+        let cur = self.buffer.cursor;
+        let mut lines = Vec::new();
+        let mut text = String::new();
+        for line in first..=last {
+            let source = self.buffer.line_text(line);
+            let len = source.chars().count();
+            let marks = self.line_markers(line).unwrap_or_default();
+            let cols = markers::visible(&marks, 0..len);
+            let mut chars = source.chars().enumerate();
+            for &col in &cols {
+                let (_, c) = chars.find(|&(i, _)| i == col).unwrap();
+                text.push(marks.glyphs.get(&col).copied().unwrap_or(c));
+            }
+            text.push('\n');
+            lines.push(ProjectedLine { cols, len });
+        }
+        let mut buffer = Buffer::empty();
+        buffer.rope = ropey::Rope::from_str(&text);
+        buffer.cursor = Cursor::new(cur.line - first, lines[cur.line - first].cols.partition_point(|&c| c < cur.col));
+        OperatorView { buffer, first, lines }
+    }
+
+    /// The outer option indicates whether the motion was resolved visually.
+    /// The inner option preserves failures such as a find with no visible match.
+    pub(super) fn rendered_operator_target(
+        &mut self, op: Operator, m: Motion, count: usize,
+    ) -> Option<Option<motion::MotionResult>> {
         use motion::MotionKind::{Exclusive, Inclusive};
         if !self.operators_see_rendered() {
             return None;
         }
-        let from = self.buffer.cursor;
-        match m {
-            Motion::Left | Motion::Right => {
-                let cols = self.visible_cols(from.line)?;
-                let col = if m == Motion::Right {
-                    // Past the last character seen: the line's end.
-                    let i = cols.partition_point(|&c| c < from.col);
-                    let on = cols.get(i) == Some(&from.col);
-                    cols.get(i + usize::from(on) + count - 1).copied().unwrap_or(self.buffer.line_len(from.line))
-                } else {
-                    // None seen before: nowhere to go, an empty range.
-                    let i = cols.partition_point(|&c| c < from.col);
-                    i.checked_sub(count.min(i)).filter(|&j| j < i).map_or(from.col, |j| cols[j])
-                };
-                Some(motion::MotionResult { target: Cursor::new(from.line, col), kind: Exclusive })
-            }
-            Motion::WordForward { .. } | Motion::WordBack { .. } | Motion::WordEnd { .. } => {
-                if !self.rendered_move(m, count) {
-                    return None;
-                }
-                let target = self.buffer.cursor;
-                self.buffer.cursor = from;
-                if target.line != from.line {
-                    return None;
-                }
-                let kind = if matches!(m, Motion::WordEnd { .. }) { Inclusive } else { Exclusive };
-                Some(motion::MotionResult { target: Cursor::new(target.line, target.col), kind })
-            }
-            _ => None,
+        let from = self.buffer.cursor.line;
+        let backward = matches!(m, Motion::WordBack { .. });
+        let forward = matches!(m, Motion::WordForward { .. } | Motion::WordEnd { .. });
+        if !backward && !forward && !matches!(m, Motion::Left | Motion::Right | Motion::FindChar { .. }) {
+            return None;
         }
+        let last_line = self.buffer.last_line();
+        let mut radius = 0usize;
+        loop {
+            let first = if backward { from.saturating_sub(radius) } else { from };
+            let last = if forward { from.saturating_add(radius).min(last_line) } else { from };
+            let view = self.project_operator(first, last);
+            let buffer = &view.buffer;
+            let col = buffer.cursor.col;
+            let res = match m {
+                Motion::WordForward { big } if op == Operator::Change
+                    && buffer.line_text(buffer.cursor.line).chars().nth(col).is_some_and(|c| !c.is_whitespace()) =>
+                {
+                    Some(motion::MotionResult { target: motion::change_word_end(buffer, count, big), kind: Inclusive })
+                }
+                Motion::Left | Motion::Right => {
+                    let col = if m == Motion::Left {
+                        col.saturating_sub(count)
+                    } else {
+                        col.saturating_add(count).min(buffer.line_len(buffer.cursor.line))
+                    };
+                    Some(motion::MotionResult { target: Cursor::new(buffer.cursor.line, col), kind: Exclusive })
+                }
+                _ => motion::resolve(buffer, m, count, 0, true, self.config.editor.tab_width),
+            };
+            // Grow only when clipping the projected document could have affected the result.
+            // A single w step deliberately ends at this line's exclusive endpoint.
+            let final_w_step = matches!(m, Motion::WordForward { .. }) && count == 1
+                && res.as_ref().is_some_and(|r| r.kind == Exclusive) && col < buffer.line_len(buffer.cursor.line);
+            if (backward && first > 0 && res.as_ref().is_none_or(|r| r.target.line == 0))
+                || (forward && last < last_line && !final_w_step
+                    && res.as_ref().is_none_or(|r| r.target.line == last - first))
+            {
+                radius = radius.saturating_mul(2).max(1);
+                continue;
+            }
+            let Some(mut res) = res else { return Some(None) };
+            let projected = res.target;
+            res.target = view.source(projected);
+            if res.kind == Exclusive && projected.col == 0 && res.target.line > from {
+                res.target.col = 0;
+            }
+            return Some(Some(res));
+        }
+    }
+
+    pub(super) fn rendered_word_object(&mut self, obj: char, around: bool, count: usize) -> Option<Option<(Cursor, Cursor)>> {
+        if !matches!(obj, 'w' | 'W') || !self.operators_see_rendered() {
+            return None;
+        }
+        let line = self.buffer.cursor.line;
+        let mut view = self.project_operator(line, line);
+        let mut selected: Option<Range<usize>> = None;
+        let len = view.buffer.line_len(0);
+        if view.buffer.cursor.col < len {
+            for _ in 0..count {
+                let lists = Lists::new(&view.buffer, &[], self.config.editor.tab_width);
+                let Some(range) = object::resolve(&view.buffer, &lists, obj, around) else { break };
+                let start = selected.as_ref().map_or(range.start, |previous| previous.start);
+                selected = Some(start..range.end);
+                if range.end >= len {
+                    break;
+                }
+                view.buffer.cursor.col = range.end;
+            }
+        }
+        Some(selected.map(|range| {
+            (view.source(Cursor::new(0, range.start)), view.source(Cursor::new(0, range.end - 1)))
+        }))
     }
 
     /// `x` (`X` with `before`) on a rendered line: `count` seen characters
@@ -307,20 +419,50 @@ impl App {
         self.operate_rendered(Operator::Delete, a, b)
     }
 
-    /// `p`/`P` of one line of text onto a rendered line: where it goes and
-    /// what it puts, for [`markers::put`]. `None` when the line shows its
-    /// source or the text holds a line break.
-    pub(super) fn put_rendered(&mut self, line: usize, col: usize, text: &str) -> Option<(usize, String)> {
-        if !self.operators_see_rendered() || text.contains('\n') {
+    /// Place a put at a visible boundary. Each copy is normalized before
+    /// repeating, while the code fence accounts for the complete new body.
+    pub(super) fn put_rendered(&mut self, cur: Cursor, after: bool, text: &str, count: usize) -> Option<(usize, String)> {
+        if !self.operators_see_rendered() {
             return None;
         }
-        let marks = self.line_markers(line)?;
-        let chars: Vec<char> = self.buffer.line_text(line).chars().collect();
+        let marks = self.line_markers(cur.line)?;
+        let chars: Vec<char> = self.buffer.line_text(cur.line).chars().collect();
+        let col = if let Some(atom) = marks.atoms.iter().find(|r| r.contains(&cur.col)) {
+            let outer = marks.spans.iter().find(|s| s.inner == *atom).map_or(atom, |s| &s.outer);
+            if after { outer.end } else { outer.start }
+        } else {
+            cur.col.saturating_add(usize::from(after)).min(chars.len())
+        };
+        if text.contains('\n') {
+            return Some((col, text.repeat(count)));
+        }
         let own: Vec<Span> = inline::scan_styled(text, &self.config.markdown)
             .into_iter()
             .map(|s| Span::new(s.outer, s.inner))
             .collect();
-        Some(markers::put(&chars, &marks.spans, col, text, &own))
+        let (col, text) = markers::put(&chars, &marks.spans, col, text, &own, count);
+        if let Some(code) = marks.spans.iter().find(|s| {
+            s.inner.start <= col && col <= s.inner.end && chars[s.outer.start] == '`'
+        }) {
+            let before = &chars[code.inner.start..col];
+            let after = &chars[col..code.inner.end];
+            let body: String = before.iter().copied().chain(text.chars()).chain(after.iter().copied()).collect();
+            let opening_len = code.inner.start - code.outer.start;
+            let width = chars[code.outer.start..code.inner.start].iter().take_while(|&&c| c == '`').count();
+            let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+            let pad = body.starts_with('`') || body.ends_with('`');
+            if longest >= width || pad != (opening_len > width) {
+                let fence = "`".repeat(width.max(longest + 1));
+                let gap = if pad { " " } else { "" };
+                let base = self.buffer.rope.line_to_char(cur.line);
+                self.buffer.delete_chars(base + code.inner.end, base + code.outer.end);
+                self.buffer.insert_str(Cursor::new(cur.line, code.inner.end), &format!("{gap}{fence}"));
+                self.buffer.delete_chars(base + code.outer.start, base + code.inner.start);
+                self.buffer.insert_str(Cursor::new(cur.line, code.outer.start), &format!("{fence}{gap}"));
+                return Some((col - opening_len + fence.len() + gap.len(), text));
+            }
+        }
+        Some((col, text))
     }
 
     /// After a put on a rendered line: the cursor on a seen column.
@@ -334,12 +476,52 @@ impl App {
     /// nothing typed, they go, so no empty pair is left.
     pub(super) fn drop_unused_markers(&mut self) {
         let Some(kept) = self.kept_pair.take() else { return };
-        if kept.revision != self.buffer.revision {
+        let a = kept.at - kept.open;
+        let old_end = kept.at + kept.close;
+        let suffix_len = kept.empty.len_chars() - kept.at;
+        let Some(body_end) = self.buffer.rope.len_chars().checked_sub(suffix_len) else { return };
+        // The text between the retained delimiters is the replacement.
+        // Confirm both anchors before rewriting either side.
+        if body_end < kept.at
+            || self.buffer.rope.slice(..kept.at) != kept.empty.slice(..kept.at)
+            || self.buffer.rope.slice(body_end..) != kept.empty.slice(kept.at..)
+        {
             return;
         }
-        let (a, b) = (kept.at - kept.open, kept.at + kept.close);
-        if b <= self.buffer.rope.len_chars() && self.buffer.delete_chars(a, b).is_some() {
-            self.buffer.cursor = self.idx_to_cursor(a);
+        if body_end == kept.at {
+            if self.buffer.delete_chars(a, old_end).is_some() {
+                self.buffer.cursor = self.idx_to_cursor(a);
+            }
+            return;
+        }
+        if !matches!(kept.empty.char(a), '*' | '_' | '~' | '=' | '$') {
+            return;
+        }
+        let body = self.buffer.rope.slice(kept.at..body_end).to_string();
+        let trimmed = body.trim();
+        if trimmed.len() == body.len() {
+            return;
+        }
+        let leading = body.len() - body.trim_start().len();
+        let replacement = if trimmed.is_empty() {
+            body
+        } else {
+            let open = kept.empty.slice(a..kept.at);
+            let close = kept.empty.slice(kept.at..old_end);
+            let trailing = &body[leading + trimmed.len()..];
+            format!("{}{open}{trimmed}{close}{trailing}", &body[..leading])
+        };
+        let end = body_end + kept.close;
+        let cursor = self.buffer.char_index(self.buffer.cursor);
+        if self.buffer.delete_chars(a, end).is_some() {
+            let at = self.idx_to_cursor(a);
+            self.buffer.insert_str(at, &replacement);
+            let len = replacement.chars().count();
+            self.buffer.cursor = self.idx_to_cursor(if cursor >= end {
+                cursor - (end - a) + len
+            } else {
+                cursor.min(a + len)
+            });
         }
     }
 }

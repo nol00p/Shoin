@@ -24,6 +24,7 @@
 //! Text layer: the spans come in as plain char ranges, so this knows
 //! nothing of how they were found.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// One inline construct: `outer` with its markers, `inner` its text.
@@ -61,17 +62,33 @@ pub struct Marks {
     /// Ranges of text drawn as something else, seen as one character at
     /// their start: taken whole when any of it is.
     pub atoms: Vec<Range<usize>>,
+    /// The first drawn character of each replacement atom.
+    pub glyphs: BTreeMap<usize, char>,
 }
 
 impl Marks {
-    /// Whether column `i` is hidden: a span's marker or structure.
-    fn hidden(&self, i: usize) -> bool {
-        self.spans.iter().any(|s| s.open().contains(&i) || s.close().contains(&i)) || self.keep.iter().any(|r| r.contains(&i))
-    }
-
-    /// Whether column `i` is inside an atom but not at its start.
-    fn in_atom(&self, i: usize) -> bool {
-        self.atoms.iter().any(|r| r.start < i && i < r.end)
+    fn hidden(&self, range: Range<usize>, collapse_atoms: bool) -> Vec<bool> {
+        let mut hidden = vec![false; range.len()];
+        let mut hide = |r: Range<usize>| {
+            let start = r.start.max(range.start);
+            let end = r.end.min(range.end);
+            if start < end {
+                hidden[start - range.start..end - range.start].fill(true);
+            }
+        };
+        for s in &self.spans {
+            hide(s.open());
+            hide(s.close());
+        }
+        for r in &self.keep {
+            hide(r.clone());
+        }
+        if collapse_atoms {
+            for r in &self.atoms {
+                hide(r.start + 1..r.end);
+            }
+        }
+        hidden
     }
 }
 
@@ -80,6 +97,8 @@ impl Marks {
 pub struct Cut {
     /// The char ranges to delete, sorted and disjoint, adjacent ones joined.
     pub delete: Vec<Range<usize>>,
+    /// Delimiters relocated past surviving whitespace, in source coordinates.
+    pub insert: BTreeMap<usize, String>,
     /// The text the register gets: what is deleted (or would be, for a
     /// yank), its markers balanced.
     pub text: String,
@@ -97,7 +116,7 @@ pub fn cut(chars: &[char], marks: &Marks, range: Range<usize>, change: bool) -> 
     let spans = &marks.spans[..];
     let n = chars.len();
     let range = range.start.min(n)..range.end.min(n);
-    let hidden: Vec<bool> = (0..n).map(|i| marks.hidden(i)).collect();
+    let hidden = marks.hidden(0..n, false);
     // What the register takes and what goes from the line: the visible
     // characters in the range, then the markers of the spans they empty.
     let mut take: Vec<bool> = (0..n).map(|i| range.contains(&i) && !hidden[i]).collect();
@@ -128,7 +147,8 @@ pub fn cut(chars: &[char], marks: &Marks, range: Range<usize>, change: bool) -> 
         if !gone[k] {
             continue;
         }
-        let stays = change && s.inner.start <= range.start && range.start <= s.inner.end;
+        let stays = change && !s.open().is_empty() && !s.close().is_empty()
+            && s.inner.start <= range.start && range.start < s.inner.end;
         for i in s.open().chain(s.close()) {
             if i < n {
                 take[i] = true;
@@ -145,82 +165,123 @@ pub fn cut(chars: &[char], marks: &Marks, range: Range<usize>, change: bool) -> 
         kept.push((text_of(chars, s.open()), text_of(chars, s.close())));
     }
     merge_neighbours(chars, spans, &gone, &mut del);
+    let insert = repair_edges(chars, spans, &gone, &mut del);
     Cut {
         delete: runs(&del),
+        insert,
         text: balanced_text(chars, spans, &gone, &take, &hidden),
         kept,
     }
 }
 
-/// Two spans the deletion brings together, the first's closing marker
-/// then the second's opening one with nothing left between them, become
-/// one when the markers are the same: both markers go.
+/// Merge compatible spans whose delimiters border the same deletion run.
 fn merge_neighbours(chars: &[char], spans: &[Span], gone: &[bool], del: &mut [bool]) {
-    let n = chars.len();
-    let live: Vec<&Span> = spans.iter().zip(gone).filter(|(_, g)| !**g).map(|(s, _)| s).collect();
-    loop {
-        let mut merged = false;
-        for a in &live {
-            for b in &live {
-                let (close, open) = (a.close(), b.open());
-                if close.is_empty() || open.is_empty() || close.end > open.start || open.end > n {
-                    continue;
-                }
-                let kept = |r: &Range<usize>| r.clone().all(|i| !del[i]);
-                let between = (close.end..open.start).all(|i| del[i]);
-                // Something between them must have gone: two spans the
-                // scanner found side by side are left as they are.
-                let something = close.end < open.start;
-                if something && between && kept(&close) && kept(&open) && chars[close.clone()] == chars[open.clone()] {
-                    for i in close.chain(open) {
-                        del[i] = true;
-                    }
-                    merged = true;
-                }
-            }
-        }
-        if !merged {
-            break;
+    let mut boundaries: BTreeMap<usize, usize> = runs(del).into_iter().map(|r| (r.start, r.end)).collect();
+    let live: Vec<_> = spans.iter().zip(gone).filter(|(_, gone)| !**gone).map(|(s, _)| s).collect();
+    let openings: BTreeMap<_, _> = live.iter().filter(|s| !s.open().is_empty())
+        .map(|&s| (s.outer.start, s)).collect();
+    let mut closing: Vec<_> = live.into_iter().filter(|s| !s.close().is_empty()).collect();
+    // An outer boundary must merge before the nested boundary it uncovers.
+    closing.sort_by_key(|s| std::cmp::Reverse(s.outer.end));
+    for s in closing {
+        let close = s.close();
+        let Some(next) = boundaries.get(&close.end).and_then(|at| openings.get(at)) else { continue };
+        let open = next.open();
+        if chars[close.clone()] == chars[open.clone()] && chars[s.open()] == chars[next.close()] {
+            del[close.clone()].fill(true);
+            del[open.clone()].fill(true);
+            boundaries.remove(&close.end);
+            boundaries.insert(close.start, open.end);
         }
     }
 }
 
-/// The taken characters in order, with the markers of each span taken
-/// only in part put around its part.
-fn balanced_text(chars: &[char], spans: &[Span], gone: &[bool], take: &[bool], hidden: &[bool]) -> String {
-    let n = chars.len();
-    let Some(lo) = (0..n).find(|&i| take[i]) else { return String::new() };
-    let hi = (0..n).rposition(|i| take[i]).map_or(lo, |i| i + 1);
-    // Each span cut in part: where its taken part starts and ends.
-    let mut parts: Vec<(usize, usize, &Span)> = Vec::new();
-    for (k, s) in spans.iter().enumerate() {
-        if gone[k] {
+fn space_sensitive(chars: &[char], s: &Span) -> bool {
+    matches!(chars.get(s.outer.start), Some('*' | '_' | '~' | '=' | '$'))
+        && !s.open().is_empty() && !s.close().is_empty()
+}
+
+/// Return the first and last non-space among the characters being serialized.
+fn tight_edges(chars: &[char], range: Range<usize>, include: impl Fn(usize) -> bool) -> Option<(usize, usize)> {
+    let mut body = range.filter(|&i| include(i) && !chars[i].is_whitespace());
+    let first = body.next()?;
+    Some((first, body.next_back().unwrap_or(first)))
+}
+
+/// Move flanking whitespace outside surviving delimiters. Preserve the source
+/// coordinates of the edits so the cursor and the undo anchor can follow them.
+fn repair_edges(
+    chars: &[char], spans: &[Span], gone: &[bool], del: &mut [bool],
+) -> BTreeMap<usize, String> {
+    let mut openers = BTreeMap::<usize, String>::new();
+    let mut closers = BTreeMap::<usize, String>::new();
+    let mut ordered: Vec<_> = (0..spans.len()).collect();
+    ordered.sort_by_key(|&i| (spans[i].outer.start, std::cmp::Reverse(spans[i].outer.end)));
+    for i in ordered.into_iter().rev() {
+        let s = &spans[i];
+        if gone[i] || !space_sensitive(chars, s) {
             continue;
         }
-        let inner = s.inner.start.min(n)..s.inner.end.min(n);
-        if !inner.clone().any(|i| take[i] && !hidden[i]) {
-            continue;
-        }
-        let first = inner.clone().find(|&i| take[i]).unwrap_or(inner.start);
-        let last = inner.clone().rev().find(|&i| take[i]).unwrap_or(first);
-        parts.push((first, last, s));
-    }
-    // Opened outermost first, closed innermost first.
-    parts.sort_by_key(|(_, _, s)| (s.outer.start, std::cmp::Reverse(s.outer.end)));
-    let mut out = String::new();
-    for i in lo..hi {
-        for (first, _, s) in &parts {
-            if *first == i {
-                out.extend(&chars[s.open()]);
+        let first = s.inner.clone().find(|&j| !del[j]);
+        let last = s.inner.clone().rfind(|&j| !del[j]);
+        let trimmed = tight_edges(chars, s.inner.clone(), |j| !del[j]);
+        if let Some((lo, hi)) = trimmed {
+            if Some(lo) != first && !del[s.outer.start] {
+                openers.entry(lo).or_default().insert_str(0, &text_of(chars, s.open()));
+                del[s.open()].fill(true);
             }
+            if Some(hi) != last && !del[s.inner.end] {
+                closers.entry(hi + 1).or_default().extend(&chars[s.close()]);
+                del[s.close()].fill(true);
+            }
+        } else {
+            del[s.open()].fill(true);
+            del[s.close()].fill(true);
+        }
+    }
+    for (at, open) in openers {
+        closers.entry(at).or_default().push_str(&open);
+    }
+    closers
+}
+
+/// Serialize selected characters with balanced wrappers, trimming the wrapped
+/// portion to the scanner's rules while keeping its whitespace in the register.
+fn balanced_text(chars: &[char], spans: &[Span], gone: &[bool], take: &[bool], hidden: &[bool]) -> String {
+    let mut parts = Vec::new();
+    for (k, s) in spans.iter().enumerate() {
+        if gone[k] || !s.inner.clone().any(|i| take[i] && !hidden[i]) {
+            continue;
+        }
+        let mut body = s.inner.clone().filter(|&i| take[i]);
+        let Some(first) = body.next() else { continue };
+        let last = body.next_back().unwrap_or(first);
+        let edges = if space_sensitive(chars, s) {
+            tight_edges(chars, first..last + 1, |i| take[i])
+        } else {
+            Some((first, last))
+        };
+        if let Some((first, last)) = edges {
+            parts.push((first, last, s));
+        }
+    }
+    parts.sort_by_key(|(_, _, s)| (s.outer.start, std::cmp::Reverse(s.outer.end)));
+    let mut openers = BTreeMap::<usize, String>::new();
+    let mut closers = BTreeMap::<usize, String>::new();
+    for (first, last, s) in parts {
+        openers.entry(first).or_default().extend(&chars[s.open()]);
+        closers.entry(last).or_default().insert_str(0, &text_of(chars, s.close()));
+    }
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if let Some(open) = openers.remove(&i) {
+            out.push_str(&open);
         }
         if take[i] {
-            out.push(chars[i]);
+            out.push(c);
         }
-        for (_, last, s) in parts.iter().rev() {
-            if *last == i {
-                out.extend(&chars[s.close()]);
-            }
+        if let Some(close) = closers.remove(&i) {
+            out.push_str(&close);
         }
     }
     out
@@ -248,45 +309,50 @@ fn runs(flags: &[bool]) -> Vec<Range<usize>> {
 /// The columns of the line in `range` that are seen, in order: those not
 /// hidden, an atom counted once, at its start. What `x` and `X` count.
 pub fn visible(marks: &Marks, range: Range<usize>) -> Vec<usize> {
-    range.filter(|&i| !marks.hidden(i) && !marks.in_atom(i)).collect()
+    let hidden = marks.hidden(range.clone(), true);
+    range.zip(hidden).filter_map(|(i, hidden)| (!hidden).then_some(i)).collect()
 }
 
-/// Where a put of `text` (its own spans `text_spans`) goes into a line of
-/// `chars` drawn with `spans`, at column `at`, and what it puts: text
-/// whose whole is a span with the same markers as one it goes into, or
-/// lands right against, loses those markers, so `p` of `**x**` inside a
-/// bold word adds a bold `x` rather than ending the bold word there.
-pub fn put(chars: &[char], spans: &[Span], at: usize, text: &str, text_spans: &[Span]) -> (usize, String) {
+/// Normalize register markup against the enclosing destination styles before
+/// expanding the count. Matching wrappers inside mixed content are redundant.
+pub fn put(chars: &[char], spans: &[Span], at: usize, text: &str, text_spans: &[Span], count: usize) -> (usize, String) {
+    let source: Vec<char> = text.chars().collect();
     let mut at = at;
-    let mut text: Vec<char> = text.chars().collect();
-    let mut text_spans: Vec<Span> = text_spans.to_vec();
-    while let Some(top) = text_spans.iter().find(|s| s.outer == (0..text.len())).cloned() {
-        let (open, close) = (&text[top.open()], &text[top.close()]);
-        if open.is_empty() && close.is_empty() {
-            break;
+    let mut strip = vec![false; source.len()];
+    for s in text_spans {
+        if s.open().is_empty() || s.close().is_empty() {
+            continue;
         }
-        let same = |s: &&Span| {
-            s.close().end <= chars.len() && &chars[s.open()] == open && &chars[s.close()] == close
-        };
-        // Into the span's text, or against its outside: then into its text.
-        let Some(into) = spans
-            .iter()
-            .filter(same)
-            .filter(|s| s.outer.start <= at && at <= s.outer.end)
-            .max_by_key(|s| s.outer.start)
-        else {
-            break;
-        };
+        let whole = s.outer == (0..source.len());
+        let Some(into) = spans.iter().rev().find(|dest| {
+            let in_body = dest.inner.start <= at && at <= dest.inner.end;
+            let at_edge = whole && (at == dest.outer.start || at == dest.outer.end);
+            (in_body || at_edge) && chars[dest.open()] == source[s.open()] && chars[dest.close()] == source[s.close()]
+        }) else { continue };
         at = at.clamp(into.inner.start, into.inner.end);
-        let shift = top.inner.start;
-        text = text[top.inner.clone()].to_vec();
-        text_spans = text_spans
-            .into_iter()
-            .filter(|s| s.outer != top.outer && top.inner.start <= s.outer.start && s.outer.end <= top.inner.end)
-            .map(|s| Span::new(s.outer.start - shift..s.outer.end - shift, s.inner.start - shift..s.inner.end - shift))
-            .collect();
+        strip[s.open()].fill(true);
+        strip[s.close()].fill(true);
     }
-    (at, text.into_iter().collect())
+    let mut range = 0..source.len();
+    let mut open = String::new();
+    let mut close = String::new();
+    if count > 1 {
+        // Copies of a whole emphasis span are adjacent. Keep one wrapper
+        // around the copies so their delimiters cannot form a new run.
+        for s in text_spans {
+            if s.outer == range && (strip[s.outer.start] || space_sensitive(&source, s)) {
+                if !strip[s.outer.start] {
+                    open.extend(&source[s.open()]);
+                    close.insert_str(0, &text_of(&source, s.close()));
+                }
+                range = s.inner.clone();
+            }
+        }
+    }
+    let body: String = range.filter(|&i| !strip[i]).map(|i| source[i]).collect();
+    open.push_str(&body.repeat(count));
+    open.push_str(&close);
+    (at, open)
 }
 
 #[cfg(test)]
@@ -316,7 +382,7 @@ mod tests {
 
     /// `cut` over `line`, then the line left and the register text.
     fn marks(spans: Vec<Span>, keep: Vec<Range<usize>>) -> Marks {
-        Marks { spans, keep, atoms: Vec::new() }
+        Marks { spans, keep, ..Marks::default() }
     }
 
     fn run(line: &str, spans: &[Span], keep: &[Range<usize>], range: Range<usize>, change: bool) -> (String, String) {
@@ -418,7 +484,7 @@ mod tests {
         // `**a _b_ c**` less ` b `: the italic goes whole inside the cut bold.
         let line = "**a _b_ c**";
         let marks = [("**", "a _b_ c", "**"), ("_", "b", "_")];
-        assert_eq!(d(line, &marks, 3..8), pair("**ac**", "** _b_ **"));
+        assert_eq!(d(line, &marks, 3..8), pair("**ac**", " **_b_** "));
         // A link in bold, all of the link's text deleted.
         let line = "**see [docs](u) now**";
         let marks = [("**", "see [docs](u) now", "**"), ("[", "docs", "](u)")];
@@ -542,7 +608,7 @@ mod tests {
     fn drawn_math_goes_whole() {
         // `$\alpha$ b`, its text drawn `α`: one character seen.
         let line = r"a $\alpha$ b";
-        let m = Marks { spans: spans_of(line, &[("$", r"\alpha", "$")]), keep: Vec::new(), atoms: std::iter::once(3..9).collect() };
+        let m = Marks { spans: spans_of(line, &[("$", r"\alpha", "$")]), atoms: std::iter::once(3..9).collect(), ..Marks::default() };
         assert_eq!(visible(&m, 0..12), vec![0, 1, 3, 10, 11]);
         let chars: Vec<char> = line.chars().collect();
         let c = cut(&chars, &m, 3..4, false);
@@ -555,7 +621,7 @@ mod tests {
 
     fn p(line: &str, marks: &[(&str, &str, &str)], at: usize, text: &str, tmarks: &[(&str, &str, &str)]) -> String {
         let chars: Vec<char> = line.chars().collect();
-        let (at, text) = put(&chars, &spans_of(line, marks), at, text, &spans_of(text, tmarks));
+        let (at, text) = put(&chars, &spans_of(line, marks), at, text, &spans_of(text, tmarks), 1);
         let mut out: String = chars[..at].iter().collect();
         out.push_str(&text);
         out.extend(&chars[at..]);
@@ -575,8 +641,8 @@ mod tests {
         // Elsewhere, and into another style, it stays as it is.
         assert_eq!(p("**bold** a", &bold, 9, "**x**", &x), "**bold** **x**a");
         assert_eq!(p("_it_", &[("_", "it", "_")], 2, "**x**", &x), "_i**x**t_");
-        // Text that is only partly the span is put as it is.
-        assert_eq!(p("**bold**", &bold, 4, "**x** y", &x), "**bo**x** yld**");
+        // Matching wrappers can be absorbed from mixed register content.
+        assert_eq!(p("**bold**", &bold, 4, "**x** y", &x), "**box yld**");
         // Nested: bold italic into bold keeps the italic.
         assert_eq!(p("**bold**", &bold, 4, "**_x_**", &[("**", "_x_", "**"), ("_", "x", "_")]), "**bo_x_ld**");
     }

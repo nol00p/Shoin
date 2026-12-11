@@ -11,6 +11,7 @@ fn feed(app: &mut App, keys: &str) {
     for c in keys.chars() {
         let code = match c {
             '\u{1b}' => KeyCode::Esc,
+            '\u{8}' => KeyCode::Backspace,
             c => KeyCode::Char(c),
         };
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -230,4 +231,130 @@ fn motions_go_over_the_text_as_seen() {
     let mut app = rendered("**bold** next", 0, 2);
     feed(&mut app, "dw");
     assert_eq!(unnamed(&app), "**bold** ");
+}
+
+#[test]
+fn deletion_moves_edge_space_outside_emphasis() {
+    check(&[("**a b**", 2, "x", " **b**"), ("**a b**", 4, "x", "**a** ")]);
+}
+
+#[test]
+fn word_delete_reaches_exclusive_eof() {
+    check(&[("ab", 0, "dw", ""), ("**ab**", 2, "dw", "")]);
+}
+
+#[test]
+fn put_after_math_uses_the_atom_boundary() {
+    let mut app = rendered(r"a $\alpha$ b", 0, 3);
+    app.clipboard = Box::new(crate::clipboard::Memory::holding("q"));
+    feed(&mut app, "\"+p");
+    assert_eq!(text(&app), r"a $\alpha$q b");
+}
+
+#[test]
+fn partial_emphasis_yank_keeps_space_outside() {
+    let mut app = rendered("**a b**", 0, 2);
+    feed(&mut app, "yw");
+    assert_eq!(unnamed(&app), "**a** ");
+}
+
+#[test]
+fn counted_put_normalizes_each_copy() {
+    check(&[("**x** **bold**", 2, "yiwwl2p", "**x** **boxxld**")]);
+}
+
+#[test]
+fn code_put_widens_delimiters() {
+    let mut app = rendered("`ab`", 0, 1);
+    app.clipboard = Box::new(crate::clipboard::Memory::holding("`"));
+    feed(&mut app, "\"+p");
+    assert_eq!(text(&app), "``a`b``");
+}
+
+#[test]
+fn counted_word_delete_crosses_only_after_the_final_step() {
+    check(&[("a **b**\nc d", 0, "d2w", "\nc d")]);
+}
+
+#[test]
+fn counted_change_word_keeps_starting_style() {
+    check(&[("**one** two three", 2, "c2wZ\u{1b}", "**Z** three")]);
+}
+
+#[test]
+fn around_word_object_sees_space_after_emphasis() {
+    check(&[("**bold** next", 2, "daw", "next")]);
+}
+
+#[test]
+fn operator_find_skips_link_url() {
+    check(&[("[a](https://x.example) x", 1, "dfx", "")]);
+}
+
+#[test]
+fn backspacing_replacement_removes_empty_wrapper() {
+    check(&[("**bold**", 2, "cwz\u{8}\u{1b}", "")]);
+}
+
+#[test]
+fn rendered_change_undo_survives_idle_and_word_boundaries() {
+    let mut app = rendered("**bold**", 0, 2);
+    feed(&mut app, "cw");
+    app.last_insert = Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+    feed(&mut app, "new words\u{1b}u");
+    assert_eq!(text(&app), "**bold**");
+}
+
+#[test]
+fn yank_includes_final_selected_newline() {
+    let mut app = rendered("a\n\nb", 0, 0);
+    feed(&mut app, "y2$");
+    assert_eq!(unnamed(&app), "a\n\n");
+}
+
+#[test]
+fn rendered_substitute_keeps_nested_style() {
+    check(&[("**_x_**", 3, "sZ\u{1b}", "**_Z_**")]);
+}
+
+#[test]
+fn deletion_on_a_long_styled_line_finishes_promptly() {
+    let line = "**a** ".repeat(10_000);
+    let mut app = rendered(&line, 0, 2);
+    let start = std::time::Instant::now();
+    feed(&mut app, "x");
+    assert_eq!(text(&app), line[5..]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+}
+
+#[test]
+fn repeated_styled_put_remains_styled_on_a_plain_line() {
+    check(&[("**x**\nend", 2, "yiwj$2p", "**x**\nend**xx**")]);
+}
+
+#[test]
+fn put_can_absorb_matching_style_in_mixed_register_content() {
+    let mut app = rendered("**bold**", 0, 3);
+    app.clipboard = Box::new(crate::clipboard::Memory::holding("**x** y"));
+    feed(&mut app, "\"+p");
+    assert_eq!(text(&app), "**box yld**");
+}
+
+#[test]
+fn a_whitespace_replacement_moves_outside_emphasis() {
+    check(&[
+        ("**bold**", 2, "cw \u{1b}", " "),
+        ("**bold**", 2, "cw x \u{1b}", " **x** "),
+    ]);
+}
+
+#[test]
+fn literal_backtick_at_code_edge_is_still_inside_the_span() {
+    let mut app = rendered("`ab`", 0, 1);
+    app.clipboard = Box::new(crate::clipboard::Memory::holding("``"));
+    feed(&mut app, "\"+P");
+    assert_eq!(text(&app), "``` ``ab ```");
+    assert_eq!(app.buffer.cursor.col, 5);
+    feed(&mut app, "u");
+    assert_eq!(text(&app), "`ab`");
 }

@@ -85,6 +85,10 @@ pub fn normal(key: Key) -> Option<Verb> {
         (KeyCode::Char('A'), false) => Verb::Act(Action::AppendLineEnd),
         (KeyCode::Char('o'), false) => Verb::Act(Action::OpenBelow),
         (KeyCode::Char('O'), false) => Verb::Act(Action::OpenAbove),
+        (KeyCode::Char('s'), false) => Verb::Act(Action::Operator {
+            op: Operator::Change,
+            target: super::action::Target::Motion(Motion::Right),
+        }),
         (KeyCode::Char('x'), false) => Verb::Act(Action::DeleteChar),
         (KeyCode::Char('X'), false) => Verb::Act(Action::DeleteCharBack),
         (KeyCode::Char('D'), false) => Verb::Act(Action::DeleteToEol),

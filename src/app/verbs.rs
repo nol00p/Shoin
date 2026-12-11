@@ -395,7 +395,7 @@ impl App {
         let idle = self
             .last_insert
             .is_some_and(|t| now.duration_since(t) >= self.coalesce_gap());
-        if boundary || idle {
+        if (boundary || idle) && !self.rendered_change {
             self.buffer.history.split();
         }
         self.last_insert = Some(now);
@@ -434,6 +434,14 @@ impl App {
     /// so `diw` and `dw` share every line of their edit, register and undo
     /// behavior.
     pub(super) fn operate_object(&mut self, op: Operator, obj: char, around: bool, count: usize) {
+        if let Some(bounds) = self.rendered_word_object(obj, around, count) {
+            if let Some((first, last)) = bounds {
+                return self.operate_charwise(op, first, last, true);
+            }
+            if self.buffer.line_len(self.buffer.cursor.line) != 0 {
+                return;
+            }
+        }
         let Some((first, mut last, linewise)) = self.object_bounds(obj, around) else {
             // `ciw` on an empty line types there, as Neovim's, the empty
             // word in the register, and `gUiw` is an undo step that leaves
@@ -509,7 +517,7 @@ impl App {
         use motion::MotionKind::{Exclusive, Inclusive, Linewise};
         let from = self.buffer.cursor;
         let page = self.viewport_height();
-        let res = match (op, m) {
+        let res = self.rendered_operator_target(op, m, count).unwrap_or_else(|| match (op, m) {
             // vim's one irregular verb: on a non-blank, `cw` changes to the
             // END of the word rather than up to the next one, so it does not
             // swallow the space it is about to type over.
@@ -519,13 +527,8 @@ impl App {
                     kind: Inclusive,
                 })
             }
-            // On a rendered line, `h`, `l` and the word motions go over
-            // the text as seen.
-            _ => match self.rendered_operator_target(m, count) {
-                Some(res) => Some(res),
-                None => motion::resolve(&self.buffer, m, count, page, true, self.config.editor.tab_width),
-            },
-        };
+            _ => motion::resolve(&self.buffer, m, count, page, true, self.config.editor.tab_width),
+        });
         let Some(res) = res else {
             return self.operate_on_nothing(op, m);
         };

@@ -826,10 +826,15 @@ fn code_at(chars: &[char], i: usize) -> Option<InlineSpan> {
     if close <= open_end {
         return None;
     }
+    // Paired padding lets the body begin or end with a literal backtick
+    // without joining the delimiter run.
+    let pad = usize::from(close - open_end > 2
+        && chars[open_end] == ' ' && chars[close - 1] == ' '
+        && (chars[open_end + 1] == '`' || chars[close - 2] == '`'));
     Some(InlineSpan {
         kind: Inline::Code,
         outer: i..close + r,
-        inner: open_end..close,
+        inner: open_end + pad..close - pad,
     })
 }
 
