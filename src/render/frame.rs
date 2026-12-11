@@ -895,7 +895,7 @@ fn render_embed_row(
         )],
         // Already styled and concealed, and cut from the line as it was
         // wrapped (`preview::drawn`): drawn as it is.
-        Row::Body(shown, styles, at) => {
+        Row::Body(shown, styles, at) | Row::BodyError(shown, styles, at) => {
             let bordered = app.config.transclude.border && app.embed_mode.framed();
             let mut out = if bordered {
                 vec![Span::styled("\u{2502} ".to_string(), dim)]
@@ -905,7 +905,14 @@ fn render_embed_row(
             let chars: Vec<char> = shown.chars().collect();
             let tab = app.config.editor.tab_width;
             // The row's tabs reach the stops of the whole embedded line.
-            out.extend(tabs_as_spaces(window_spans(&chars, styles, 0, chars.len()), &chars, *at, tab));
+            let mut spans = window_spans(&chars, styles, 0, chars.len());
+            if matches!(row, Row::BodyError(..)) {
+                let fg = theme.error.to_ratatui();
+                for span in &mut spans {
+                    span.style = span.style.fg(fg);
+                }
+            }
+            out.extend(tabs_as_spaces(spans, &chars, *at, tab));
             // Pad to the closing bar so the box has a straight right edge. The
             // content was wrapped to fit between the bars, so this only ever
             // adds space — but it is measured in display cells, not chars, so a
@@ -3136,6 +3143,61 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_narrow_bordered_embed_keeps_the_wrapped_diagnostic_text() {
+        let note = "top\n\n![[frag]]\n";
+        let placeholder = "> **Missing embed** `![[missing]]` — no note called \"missing\"\n";
+        let (dir, mut app) = composition(note, "![[missing]]\n");
+        let (authored_dir, mut authored) = composition(note, placeholder);
+        for preview in [&mut app, &mut authored] {
+            preview.config.layout.measure = 8;
+            preview.config.transclude.border = true;
+            preview.embed_mode = crate::transclude::Mode::Rec;
+        }
+
+        // At measure 8 the body uses its minimum wrap width of 8, even
+        // though the frame clips some cells. Match ordinary Markdown exactly.
+        let generated = render_to(&app, 40, 24);
+        let authored = render_to(&authored, 40, 24);
+        assert_eq!(rows(&generated), rows(&authored));
+        for (error, prose) in generated.content.iter().zip(&authored.content) {
+            assert_eq!((error.bg, error.modifier), (prose.bg, prose.modifier));
+        }
+
+        // With room for the border and the same 8 body cells, the full
+        // diagnostic fits across its wrapped rows.
+        app.config.layout.measure = 12;
+        let buf = render_to(&app, 40, 24);
+        let rows = rows(&buf);
+        let text: String = rows.iter()
+            .filter_map(|row| row.split_once("│ ").map(|(_, body)| body))
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace() && *c != '│')
+            .collect();
+        assert_eq!(text, "▎Missingembed![[missing]]—nonotecalled\"missing\"", "{rows:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(authored_dir).unwrap();
+    }
+
+    #[test]
+    fn a_generated_nested_embed_error_keeps_its_bold_label() {
+        let (dir, mut app) = composition("top\n\n![[frag]]\n", "![[missing]]\n");
+        app.config.transclude.border = true;
+        app.embed_mode = crate::transclude::Mode::Rec;
+        app.theme.bold_attr = true;
+        let buf = render_to(&app, 80, 24);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let label = "Missing embed";
+        let y = (0..24).find(|&y| row_text(&buf, y).contains(label)).unwrap();
+        let row = row_text(&buf, y);
+        let x = display_width(&row[..row.find(label).unwrap()]);
+        for col in x..x + display_width(label) {
+            assert_eq!(buf[(col, y)].fg, app.theme.error.to_ratatui());
+            assert!(buf[(col, y)].modifier.contains(Modifier::BOLD), "cell {col} of {label:?}");
+        }
     }
 
     #[test]

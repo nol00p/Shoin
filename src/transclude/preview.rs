@@ -22,7 +22,7 @@ use super::Mode;
 use crate::config::schema::TranscludeConfig;
 use crate::config::schema::Config;
 use crate::render::conceal::{ConcealCtx, ConcealMap};
-use crate::render::layout::{char_window, expand_tabs, phase, text_width, wrap_chars};
+use crate::render::layout::{char_window, phase, text_width, wrap_chars};
 use crate::render::markdown::block::{classify, BlockKind, Carry, COMMONMARK_TAB};
 use crate::render::theme::Theme;
 use crate::render::StyledSpan;
@@ -54,6 +54,8 @@ pub enum Row {
     /// starts at, as far as its tabs' stops care (a [`phase`]; 0 for a row
     /// without a tab). Drawn alone, the row has lost the cells before it.
     Body(String, Vec<StyledSpan>, usize),
+    /// A generated nested diagnostic, laid out and styled like a body row.
+    BodyError(String, Vec<StyledSpan>, usize),
     /// `╰───────────`.
     Bottom,
     /// A diagnostic from a failed embed or diagram preview.
@@ -232,13 +234,9 @@ fn expand_inner(
             // The stops' phase only matters to a row with a tab; finding it
             // for every row walked a long line once per row.
             let at = if shown[a..b].contains(&'\t') { phase(&shown, a, tab) } else { 0 };
-            if is_error {
-                let text = char_window(&shown, a, b);
-                rows.push(Row::Error(expand_tabs(&text, at, tab).into_owned()));
-                continue;
-            }
+            let text = char_window(&shown, a, b);
             let styles = row_styles(&styles, &mut next, a, b);
-            rows.push(Row::Body(char_window(&shown, a, b), styles, at));
+            rows.push(if is_error { Row::BodyError(text, styles, at) } else { Row::Body(text, styles, at) });
         }
         if matches!(kind, BlockKind::FenceClose) {
             if let (Some(diagrams), Some((start, _, source))) = (diagrams.as_deref_mut(), fence.take()) {
