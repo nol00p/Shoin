@@ -58,8 +58,7 @@ fn draw(app: &mut App) -> Vec<String> {
 /// The focused pane's top row and the cursor's row, as the last frame drew
 /// them.
 fn rows(app: &App) -> (usize, usize) {
-    let c = app.buffer.cursor;
-    (app.scroll_hint(), frame::scroll_cursor_position(app, &app.cache.borrow(), c).0)
+    (app.scroll_hint(), frame::shown_row(app))
 }
 
 /// The focused pane's text height and `scroll_off` as it applies there.

@@ -6,9 +6,10 @@
 
 Shoin draws LaTeX math as you write it. Inline math between single dollar
 signs turns into Unicode symbols, and a display block between `$$` lines is
-laid out over several rows, centred in the column. The cursor's line, or the
-whole block under the cursor, shows its TeX, so you always edit what is in
-the file.
+laid out over several rows, centred in the column. In Normal mode the cursor
+moves over the drawn rows, and `dd` or `yy` takes the whole block. In Insert
+mode the cursor's line, or the whole block under the cursor, shows its TeX, so
+you always edit what is in the file.
 
 ## Inline math
 

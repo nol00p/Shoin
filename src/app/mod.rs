@@ -248,6 +248,9 @@ pub struct App {
     /// Last cursor shape pushed to the terminal, so we only re-emit the escape
     /// on an actual mode change rather than every frame.
     cursor_shape: Option<CursorShape>,
+    /// The last frame drew the Normal-mode caret on a picture (a Mermaid
+    /// PNG), where it is always a block, as a bar would not show on it.
+    pub(crate) picture_caret: std::cell::Cell<bool>,
 
     /// Whether a non-default cursor color is currently set (Command mode paints
     /// the caret blue). Tracked so we only emit the escape on change.
@@ -273,8 +276,8 @@ pub struct App {
     /// An edit was just refused in read-only mode, so an `i` now means "let
     /// me edit" rather than being refused again.
     edit_offered: bool,
-    /// Where read-only mode's view starts, by pane: the row each was
-    /// scrolled to, kept by line, and the cursor parked for it.
+    /// The row kept in each pane, for read-only scrolling and the Normal
+    /// cursor inside a drawn block.
     reading: HashMap<PaneId, frame::ReadingTop>,
     /// Where the last search in read-only mode landed. While the cursor
     /// stays where the landing parked it, in the pane and document searched,
@@ -404,6 +407,9 @@ pub struct App {
     /// when nothing was typed ([`rendered_ops::KeptPair`]).
     kept_pair: Option<rendered_ops::KeptPair>,
     rendered_change: bool,
+    /// During a characterwise cut starting with a whole drawing, its
+    /// source has no inline markers to preserve.
+    drawn_source: Option<(u64, Range<usize>)>,
 
     /// User `[keys.*]` bindings overlaid on the built-in grammar.
     keymap: Keymap,
@@ -417,9 +423,6 @@ pub struct App {
     /// change height between frames. Edit mode only; read-only mode keeps
     /// its own (`reading`).
     pub(crate) scroll_anchors: RefCell<HashMap<PaneId, frame::ScrollAnchor>>,
-    /// The focused wheel caret's row in a preview, scoped to its pane,
-    /// document, revision and source cursor.
-    scroll_cursor: Option<(PaneId, usize, u64, frame::ScrollCursor)>,
     pub(crate) mermaid_revision: u64,
     export_result: Option<std::sync::mpsc::Receiver<anyhow::Result<crate::export::Completed>>>,
     /// Where the last frame put its pictures. Filled while the frame is built
@@ -910,6 +913,7 @@ fn set_cursor_color(rgb: Option<(u8, u8, u8)>) {
 // The `impl App` blocks, by area (split from one file, 2026-11).
 mod paint;
 mod mouse;
+mod drawn_blocks;
 mod disk;
 mod paste;
 mod help;
@@ -1028,6 +1032,7 @@ impl App {
             flash: startup_flash,
             quit: false,
             cursor_shape: None,
+            picture_caret: std::cell::Cell::new(false),
             cursor_colored: false,
             pending: Pending::default(),
             escape_run: 0,
@@ -1062,13 +1067,13 @@ impl App {
             cc_indent: None,
             kept_pair: None,
             rendered_change: false,
+            drawn_source: None,
             keymap,
             image_protocol: crate::image::detect(),
             images: std::cell::RefCell::new(Vec::new()),
             image_payloads: RefCell::default(),
             mermaid: RefCell::default(),
             scroll_anchors: RefCell::default(),
-            scroll_cursor: None,
             mermaid_revision: 0,
             export_result: None,
             painted: std::cell::RefCell::new((Vec::new(), (0, 0))),
@@ -1138,7 +1143,6 @@ impl App {
             }
             self.refresh_focus();
             let Some(frame) = crate::recover::frame() else { return Ok(crate::recover::Ended::Stopped) };
-            self.sync_cursor_shape();
             if self.needs_redraw {
                 let blanks = {
                     let snapshot = &*self;
@@ -1162,6 +1166,7 @@ impl App {
                 self.paint_images(places);
                 self.needs_redraw = false;
             }
+            self.sync_cursor_shape();
             drop(frame);
             self.step()?;
         }
@@ -1526,9 +1531,6 @@ impl App {
             self.drag_extent = false;
         }
         self.active = self.active_set(self.anchor);
-        if self.scroll_cursor_offset().is_none() {
-            self.scroll_cursor = None;
-        }
         // The focused pane remembers where it is, so leaving and coming back
         // lands in the same place even if another pane moved the document's
         // live cursor meanwhile.
@@ -1560,13 +1562,18 @@ impl App {
     }
 
     fn move_by(&mut self, m: Motion, count: usize) {
-        self.scroll_cursor = None;
         if self.view {
             if self.reading_move(m, count) {
                 return;
             }
             // `5G`, `H`, `w`: a jump, whose line goes on top even when it
             // is where the cursor already was.
+            self.forget_reading();
+        }
+        if !self.view && self.move_drawn_block(m, count) {
+            return;
+        }
+        if !self.view && matches!(m, Motion::Up | Motion::Down | Motion::BufferStart | Motion::BufferEnd | Motion::GotoLine(_)) {
             self.forget_reading();
         }
         if self.fold_move(m, count) {
@@ -1597,24 +1604,12 @@ impl App {
         }
     }
 
-    pub(crate) fn scroll_cursor_offset(&self) -> Option<usize> {
-        let (pane, doc, revision, carry) = self.scroll_cursor?;
-        (self.renders_cursor_line()
-            && (pane, doc, revision, carry.cursor)
-                == (self.focus_pane, self.current(), self.buffer.revision, self.buffer.cursor))
-            .then_some(carry.preview_row)
-            .flatten()
-    }
-
-    fn set_scroll_cursor(&mut self, mut carry: frame::ScrollCursor) {
-        if self.buffer.cursor != carry.cursor {
-            self.buffer.cursor = carry.cursor;
+    fn set_scroll_cursor(&mut self, cursor: Cursor, kept: Option<frame::ReadingTop>) {
+        if self.buffer.cursor != cursor {
+            self.buffer.cursor = cursor;
             self.settle_reveal();
-            carry.cursor = self.buffer.cursor;
         }
-        self.scroll_cursor = carry.preview_row.map(|_| {
-            (self.focus_pane, self.current(), self.buffer.revision, carry)
-        });
+        self.keep_drawn_row(kept);
     }
 
     /// Scroll the focused pane `delta` rows, down when positive. Typewriter
@@ -1628,8 +1623,8 @@ impl App {
             return;
         }
         let area = Rect { x: 0, y: 0, width: self.term_size.0, height: self.term_size.1 };
-        let Some((mut top, cursor, at)) = frame::scrolled_view(self, area, delta) else { return };
-        self.set_scroll_cursor(cursor);
+        let Some((mut top, cursor, kept, at)) = frame::scrolled_view(self, area, delta) else { return };
+        self.set_scroll_cursor(cursor, kept);
         // The cursor's move can draw the lines it left and reached another
         // way: a line's markers shown, a display block's source in place of
         // its layout. The rows the view and the cursor were chosen in are
@@ -1648,36 +1643,32 @@ impl App {
         // block going down, on its line going up), and the view gives way
         // to show it, as the frame would: past the window the scroll asked
         // for, so the view still moves at least that far.
-        let current = |app: &Self| frame::ScrollCursor {
-            cursor: app.buffer.cursor, preview_row: app.scroll_cursor_offset(),
-        };
-        let mut seen = vec![current(self)];
+        let mut seen = vec![(self.buffer.cursor, kept)];
         let mut settled = false;
         for _ in 0..4 {
             self.active = self.active_set(self.anchor);
-            let Some((t, c)) = frame::settled_view(self, area, &at) else {
+            let Some((t, c, kept)) = frame::settled_view(self, area, &at) else {
                 settled = true;
                 break;
             };
             top = t;
-            let previous = current(self);
-            self.set_scroll_cursor(c);
-            let c = current(self);
-            if c == previous {
+            self.set_scroll_cursor(c, kept);
+            let current = (self.buffer.cursor, kept);
+            if seen.last() == Some(&current) {
                 settled = true;
                 break;
             }
-            if let Some(i) = seen.iter().position(|&s| s == c) {
-                let place = |s: &&frame::ScrollCursor| (s.cursor.line, s.cursor.col, s.preview_row);
+            if let Some(i) = seen.iter().position(|&s| s == current) {
+                let place = |s: &&(Cursor, Option<frame::ReadingTop>)| (s.0.line, s.0.col, s.1.map(|r| r.within));
                 let rest = match delta > 0 {
                     true => seen[i..].iter().max_by_key(place),
                     false => seen[i..].iter().min_by_key(place),
                 };
-                let rest = rest.copied();
-                self.set_scroll_cursor(rest.unwrap_or(c));
+                let (rest, rest_kept) = rest.copied().unwrap_or(current);
+                self.set_scroll_cursor(rest, rest_kept);
                 break;
             }
-            seen.push(c);
+            seen.push(current);
         }
         if !settled {
             self.active = self.active_set(self.anchor);
@@ -1756,6 +1747,11 @@ impl App {
             self.pending_register = None;
             return;
         }
+        // A drawn block is one unit to Normal-mode edits (`drawn_blocks.rs`).
+        if self.drawn_block_command(&cmd.action, count) {
+            self.pending_register = None;
+            return;
+        }
 
         let window = ends_command(&cmd.action);
         match cmd.action {
@@ -1766,8 +1762,10 @@ impl App {
             }
             Action::Move(m) => {
                 self.remember_find(m);
-                let m = self.resolve_screen_motion(m);
-                self.move_by(m, count);
+                if !self.move_drawn_screen(m) {
+                    let m = self.resolve_screen_motion(m);
+                    self.move_by(m, count);
+                }
             }
             Action::Operator { op, target } => {
                 if let Target::Motion(m) = target {
@@ -1854,6 +1852,7 @@ impl App {
             | Action::OpenBelow
             | Action::OpenAbove) => {
                 let line = matches!(action, Action::OpenBelow | Action::OpenAbove);
+                self.prepare_drawn_edit();
                 self.apply_action(action);
                 if count > 1 && self.mode == Mode::Insert {
                     let start = self.buffer.char_index(self.buffer.cursor);
@@ -2426,6 +2425,9 @@ mod tex_math_tests;
 
 #[cfg(test)]
 mod perf;
+
+#[cfg(test)]
+mod reveal_block_tests;
 
 #[cfg(test)]
 mod reveal_operator_tests;

@@ -142,7 +142,7 @@ impl App {
     /// Whether the mode draws the cursor's line rendered, unless a search
     /// revealed it: editing, in a mode that edits nothing under the cursor,
     /// with `reveal = "insert"`. `:` and `/` keep the line as Normal drew it.
-    pub(crate) fn renders_cursor_line(&self) -> bool {
+    pub(super) fn renders_cursor_line(&self) -> bool {
         !self.view
             && self.conceals()
             && self.reveal() == Reveal::Insert
@@ -161,7 +161,12 @@ impl App {
     /// this frame, the cursor's line included: false for the lines in the
     /// active set, and for every line with concealment off.
     pub(crate) fn line_rendered(&self, line: usize) -> bool {
-        self.conceals() && !self.active_set(self.anchor).contains(line)
+        // A whole drawing in a characterwise cut contributes its source
+        // verbatim. Once edited, the same line may hold ordinary text.
+        let source = self.drawn_source.as_ref().is_some_and(|(revision, block)| {
+            *revision == self.buffer.revision && block.contains(&line)
+        });
+        self.conceals() && !source && !self.active_set(self.anchor).contains(line)
     }
 
     /// Whether the cursor's line is rendered right now: Normal mode (or `:`,

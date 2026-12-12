@@ -472,6 +472,17 @@ In Normal mode on the word under the cursor, in Visual on the selection.
 
 ## Details
 
+- With `layout.reveal = "insert"`, Normal mode keeps laid-out display math,
+  Mermaid diagrams and expanded embeds drawn under the cursor. `j` and `k`
+  (with a count), `gg` and `G` step through their drawn rows, and a click
+  puts the cursor on the row clicked. `i`, `a`, `I`, `A`, `o` and `O` show
+  the source, with the cursor on the line that drew the row: a math row's
+  own line, a diagram's opening fence, an embed's `![[…]]` line. Esc draws
+  it again, the cursor on the same row. On a picture the cursor is a block
+  on its first column. `dd`, `yy`, `cc` and `>>` take the whole block.
+  `x`, `r`, `~`, `J` and `dw` are refused there (see
+  [Live preview](../live-preview.md#details)).
+
 - `gg`, `G`, `H`, `M`, `L`, `Ctrl-d`, `Ctrl-u`, `Ctrl-f` and `Ctrl-b` keep
   the cursor's column, as `j` and `k` do: on a shorter line it stops at the
   end, and a longer line gets the column back. `dd`, `>>` and `<<` leave

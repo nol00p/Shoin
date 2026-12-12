@@ -104,7 +104,7 @@ pub struct LineEntry {
     pub(crate) shown: crate::render::frame::ShownMemo,
 }
 
-/// A display math block laid out over several rows (`render::math::layout`).
+/// A display math block laid out over several rows (`render::math::layout_with_origins`).
 pub struct MathLayout {
     /// The serials of the block's lines after the opening one, when it was
     /// laid out. A different list (an edited line, a line added or removed)
@@ -113,6 +113,8 @@ pub struct MathLayout {
     /// The rows, all one width; `None` when the block did not fit or did not
     /// parse, and keeps its per-line form.
     rows: Option<Vec<String>>,
+    /// Source line offsets from the opener, in drawing order.
+    origins: Vec<usize>,
     /// Cells from the left of the measure to the box: the opening line's
     /// indentation, then half of what the box leaves of the rest.
     pad: usize,
@@ -882,7 +884,7 @@ impl RenderCache {
     /// Lay out the closed display block `b` if its layout is missing or
     /// stale, and say whether it fits. See the module doc for the key.
     ///
-    /// `tex` says the block is a TeX buffer's ([`tex_display_of`]); a TeX
+    /// `tex` says the block is a TeX buffer's ([`tex_display_source`]); a TeX
     /// block whose source does not read as one block lays out to nothing.
     fn lay_out(&mut self, app: &App, b: std::ops::Range<usize>, tex: bool) -> bool {
         let serial = |e: &Option<Box<LineEntry>>| e.as_ref().map_or(0, |e| e.id);
@@ -898,11 +900,19 @@ impl RenderCache {
             .iter()
             .map(|e| e.as_ref().map_or("", |e| e.source.as_str()))
             .collect();
-        let source = if tex { tex_display_of(&lines) } else { Some(tex_of(&lines)) };
+        let source = if tex { tex_display_source(&lines) } else { Some(math_source(&lines)) };
         let ws: String = opener.source.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
         let indent = usize::from(text_width(&ws, tab));
         let room = usize::from(self.measure).saturating_sub(indent);
-        let rows = source.and_then(|t| crate::render::math::layout(&t, room)).filter(|r| !r.is_empty());
+        let layout = source.and_then(|source| {
+            let (rows, offsets) = crate::render::math::layout_with_origins(&source.text, room)?;
+            let origins = offsets.into_iter().map(|offset| source.line_at(offset)).collect();
+            Some((rows, origins))
+        });
+        let (rows, origins) = match layout {
+            Some((rows, origins)) => (Some(rows), origins),
+            None => (None, Vec::new()),
+        };
         let pad = rows.as_ref().map_or(0, |r| {
             let w = usize::from(text_width(&r[0], tab));
             indent + room.saturating_sub(w) / 2
@@ -910,7 +920,7 @@ impl RenderCache {
         let key = rest.iter().map(serial).collect();
         let fits = rows.is_some();
         if let Some(e) = self.entries[b.start].as_deref_mut() {
-            e.math = Some(MathLayout { key, rows, pad });
+            e.math = Some(MathLayout { key, rows, origins, pad });
         }
         self.layouts += 1;
         fits
@@ -950,6 +960,21 @@ impl RenderCache {
             None => self.entry(line)?.math.as_ref()?.pad,
         };
         Some((pad, row.as_str()))
+    }
+
+    /// The source line the drawn row `index` of `line` came from: for laid-out
+    /// math, the line of the TeX that drew the row (its first atom's); for
+    /// an embed, its `![[…]]` line; for a Mermaid diagram, text or picture,
+    /// the fence's opening line, as its rows do not map to its lines.
+    pub(crate) fn drawn_source_line(&self, line: usize, index: usize) -> usize {
+        if self.laid_out.binary_search_by_key(&line, |b| b.start).is_err()
+            || self.pictures.contains_key(&line)
+            || self.diagrams.contains_key(&line)
+        {
+            return line;
+        }
+        line + self.entry(line).and_then(|entry| entry.math.as_ref())
+            .and_then(|math| math.origins.get(index)).copied().unwrap_or(0)
     }
 
     #[cfg(test)]
@@ -1213,9 +1238,9 @@ fn layout_rows(entry: Option<&LineEntry>) -> Option<&[String]> {
 
 /// The TeX of a display block from its lines: the text between its `$$`
 /// delimiters, each line's leading indentation removed, joined with '\n'.
-fn tex_of(lines: &[&str]) -> String {
+fn math_source(lines: &[&str]) -> hidden::MathSource {
     let last = lines.len().saturating_sub(1);
-    let mut out = String::new();
+    let mut out = hidden::MathSource::default();
     for (i, line) in lines.iter().enumerate() {
         let mut s = line.trim_start();
         if i == 0 {
@@ -1226,11 +1251,16 @@ fn tex_of(lines: &[&str]) -> String {
             s = t.strip_suffix("$$").unwrap_or(t).trim_end();
         }
         if i > 0 {
-            out.push('\n');
+            out.push("\n", i - 1);
         }
-        out.push_str(s);
+        out.push(s, i);
     }
     out
+}
+
+#[cfg(test)]
+fn tex_display_of(lines: &[&str]) -> Option<String> {
+    tex_display_source(lines).map(|source| source.text)
 }
 
 /// The TeX a TeX buffer's display block lays out, from its lines
@@ -1249,18 +1279,18 @@ fn tex_of(lines: &[&str]) -> String {
 ///   end with its closer (text after it, `\] and so`), or a closer inside
 ///   (`\[ a \] \[ b \]` over two lines), which the highlighter's state
 ///   cannot tell from one region.
-pub(crate) fn tex_display_of(lines: &[&str]) -> Option<String> {
+fn tex_display_source(lines: &[&str]) -> Option<hidden::MathSource> {
     use crate::render::markdown::block::TexOpener;
     let (opener, open_len) = TexOpener::of(lines.first()?)?;
-    let mut text = String::new();
+    let mut source = hidden::MathSource::default();
     for (i, line) in lines.iter().enumerate() {
         let content = tex_uncommented(line);
-        text.push_str(content.trim_start());
+        source.push(content.trim_start(), i);
         if content.len() == line.len() && i + 1 < lines.len() {
-            text.push('\n');
+            source.push("\n", i);
         }
     }
-    let text = text[open_len..].trim_end();
+    let text = source.text[open_len..].trim_end();
     let closes = |rest: &str| match opener {
         TexOpener::Dollars => rest.starts_with("$$").then_some(2),
         TexOpener::Bracket => rest.starts_with("\\]").then_some(2),
@@ -1280,14 +1310,22 @@ pub(crate) fn tex_display_of(lines: &[&str]) -> Option<String> {
     if escaped || closes(close) != Some(close.len()) || tex_has_closer(body, |rest| closes(rest).is_some()) {
         return None;
     }
-    let body = tex_without_numbers(body);
-    Some(match opener {
+    let body = tex_without_numbers(&source, open_len..open_len + close_at);
+    let mut result = hidden::MathSource::default();
+    match opener {
         TexOpener::Env(name @ ("align" | "align*" | "gather" | "gather*")) => {
             let name = if name == "gather*" { "gather" } else { name };
-            format!("\\begin{{{name}}}{body}\\end{{{name}}}")
+            result.push(&format!("\\begin{{{name}}}"), 0);
+            result.copy(&body, 0..body.text.len());
+            result.push(&format!("\\end{{{name}}}"), lines.len() - 1);
         }
-        _ => body.trim().to_string(),
-    })
+        _ => {
+            let start = body.text.len() - body.text.trim_start().len();
+            let end = body.text.trim_end().len().max(start);
+            result.copy(&body, start..end);
+        }
+    }
+    Some(result)
 }
 
 /// `line` without its `%` comment: the first `%` that is not a control
@@ -1324,16 +1362,18 @@ fn tex_has_closer(text: &str, closes: impl Fn(&str) -> bool) -> bool {
 
 /// TeX `body` without `\label{…}`, `\tag{…}`, `\tag*{…}`, `\nonumber` and
 /// `\notag`. Keep the source from the first unclosed metadata group on.
-fn tex_without_numbers(body: &str) -> String {
+fn tex_without_numbers(source: &hidden::MathSource, range: std::ops::Range<usize>) -> hidden::MathSource {
+    let start = range.start;
+    let body = &source.text[range];
     let b = body.as_bytes();
-    let mut out = String::with_capacity(body.len());
+    let mut out = hidden::MathSource::default();
     let mut i = 0;
     let mut kept = 0;
     let mut control_word = false;
     while i < b.len() {
         if b[i] != b'\\' {
             if i == kept && control_word && b[i].is_ascii_alphabetic() {
-                out.push(' ');
+                out.push(" ", source.line_at(start + i));
             }
             control_word = false;
             i += 1;
@@ -1363,7 +1403,7 @@ fn tex_without_numbers(body: &str) -> String {
         };
         match past {
             Some(past) => {
-                out.push_str(&body[kept..i]);
+                out.copy(source, start + kept..start + i);
                 i = past;
                 kept = past;
             }
@@ -1375,7 +1415,7 @@ fn tex_without_numbers(body: &str) -> String {
             }
         }
     }
-    out.push_str(&body[kept.min(body.len())..]);
+    out.copy(source, start + kept.min(body.len())..start + body.len());
     out
 }
 

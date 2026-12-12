@@ -24,6 +24,13 @@ drawn, past a heading's `#`s, a bullet or a quote bar. `f`, `t` and their
 repeats find the characters drawn. Inline math is one place to stand on. `i`, `a`, `o` and the other Insert keys show the line's
 source. `gf` and `gx` follow a link from its text.
 
+Laid-out math, Mermaid diagrams and expanded embeds stay drawn
+under the cursor in Normal mode. `j` and `k` step through their rows, and
+`i`, `a` or `o` show the source at the line that drew the row. To an edit in
+Normal mode a drawn block is one piece: `dd`, `yy`, `cc` and `>>` take all of
+its lines, delimiters included, and `p` puts it back whole. `x`, `r`, `~`,
+`J` and `dw` are refused with `drawn block — press i to edit`.
+
 To keep the cursor's line raw in every mode, as earlier versions did, set
 `layout.reveal = "cursor"`, or type `:set reveal cursor`. `:set reveal`
 alone switches between the two.
@@ -35,8 +42,8 @@ links and `[[wiki links]]`, `#tags`, lists with bullets and task boxes, block
 quotes, tables, and fenced code. A fence that names its language is
 syntax-highlighted, in seventeen languages; `:set code_syntax off` turns that
 off. Inline math `$…$` turns into Unicode symbols, and a display block
-between `$$` lines is laid out over several rows; the cursor on any line of
-the block shows all of its TeX. See [Math](math.md).
+between `$$` lines is laid out over several rows; in Insert mode the cursor
+on any line of the block shows all of its TeX. See [Math](math.md).
 [`examples/formatting.md`](../examples/formatting.md) exercises all of it;
 [`math.md`](../examples/math.md), [`quoted-list.md`](../examples/quoted-list.md)
 and [`tab-list.md`](../examples/tab-list.md) beside it show one thing each.
@@ -65,12 +72,24 @@ configured local renderer. See [Mermaid](mermaid.md) for setup and examples.
   `# Title` the first `x` deletes the `T`.
 - A `j` or `k` that lands on a hidden character moves to the next one that
   is drawn, and keeps its column for the next line.
-- An `![[embed]]` on the cursor's line also shows its raw source, which is why
-  embedded text can't be edited by accident. See [Notes](notes.md).
-- A display math block counts as one line here: the cursor on any of its
-  lines, or a selection touching it, shows all of it raw. When it isn't
-  laid out, and why, is on the [Math](math.md#when-a-block-is-not-laid-out)
-  page.
+- An `![[embed]]` shows its `![[…]]` line in Insert mode, never the
+  embedded text, which belongs to another file. See [Notes](notes.md).
+- A display math block counts as one line in Insert mode and in Visual: the
+  cursor on any of its lines, or a selection touching it, shows all of it
+  raw. When it isn't laid out, and why, is on the
+  [Math](math.md#when-a-block-is-not-laid-out) page.
+- On a drawn block's row in Normal mode, `w` and `e` go to the next row or
+  line and `b` to the one before; `h`, `l`, `0`, `$` and `f` stay on the row.
+  `Ctrl-d`, `Ctrl-u`, `H`, `M` and `L` land on drawn rows, and `zt`, `zz`
+  and `zb` place the row the cursor is on.
+- A `d`, `c` or `y` with a motion that leaves a drawn block (`dj`, `dk`,
+  `d}`, `dG`) takes whole blocks, and so does a `dj` from the line above
+  one. A motion or text object that stays within it (`dw`, `d$`, `ciw`) is
+  refused, and so are `gU` and `gu`. A characterwise register doesn't paste
+  onto a drawn row; a linewise one goes after the block, or before it with
+  `P`.
+- Table rows are editable text. `x` deletes a character in a cell and `dd`
+  deletes one row.
 - Table rows never wrap. A row wider than the pane stays on one line and is
   clipped at the edge. Shoin lines the columns up in the file when you
   leave Insert, or on `ga`. See [Writing](writing.md#writer-verbs).

@@ -437,9 +437,13 @@ impl App {
     pub(super) fn operate_object(&mut self, op: Operator, obj: char, around: bool, count: usize) {
         if let Some(bounds) = self.rendered_word_object(obj, around, count) {
             if let Some((first, last)) = bounds {
-                return self.operate_charwise(op, first, last, true);
+                if !self.guard_drawn_range(op, first, last, motion::MotionKind::Inclusive) {
+                    self.operate_charwise(op, first, last, true);
+                }
+                return;
             }
-            if self.buffer.line_len(self.buffer.cursor.line) != 0 {
+            let at = self.buffer.cursor;
+            if self.guard_drawn_range(op, at, at, motion::MotionKind::Exclusive) || self.buffer.line_len(at.line) != 0 {
                 return;
             }
         }
@@ -448,6 +452,9 @@ impl App {
             // word in the register, and `gUiw` is an undo step that leaves
             // the text unmodified; `diw` and `yiw` do nothing.
             let at = self.buffer.cursor;
+            if self.guard_drawn_range(op, at, at, motion::MotionKind::Exclusive) {
+                return;
+            }
             if !around && matches!(obj, 'w' | 'W') && self.buffer.line_len(at.line) == 0 {
                 match op {
                     Operator::Change => self.change_nothing(at, true),
@@ -481,6 +488,10 @@ impl App {
             self.buffer.cursor = home;
             last = self.idx_to_cursor(end - 1);
         }
+        let kind = if linewise { motion::MotionKind::Linewise } else { motion::MotionKind::Inclusive };
+        if self.guard_drawn_range(op, first, last, kind) {
+            return;
+        }
         if matches!(op, Operator::Indent | Operator::Outdent) && matches!(obj, 'l' | 'L') {
             // `iL` shifts its items as `al` shifts one: they nest under the
             // item before them, or leave their parent.
@@ -494,7 +505,7 @@ impl App {
     }
 
     /// The cursors bounding a text object, and whether it is linewise.
-    fn object_bounds(&mut self, obj: char, around: bool) -> Option<(Cursor, Cursor, bool)> {
+    pub(super) fn object_bounds(&mut self, obj: char, around: bool) -> Option<(Cursor, Cursor, bool)> {
         // The list objects read line kinds, which must describe this text.
         self.refresh_blocks();
         if matches!(obj, 'l' | 'L') {
@@ -531,12 +542,11 @@ impl App {
             _ => motion::resolve(&self.buffer, m, count, page, true, self.config.editor.tab_width),
         });
         let Some(res) = res else {
-            return self.operate_on_nothing(op, m);
+            if !self.guard_drawn_range(op, from, from, Exclusive) {
+                self.operate_on_nothing(op, m);
+            }
+            return;
         };
-        if res.kind == Linewise {
-            let start = self.linewise_start(from, res.target);
-            return self.operate_linewise(op, from.line, res.target.line, start);
-        }
         let inclusive = res.kind == Inclusive;
         let (start, mut end) = if (res.target.line, res.target.col) < (from.line, from.col) {
             (res.target, from)
@@ -548,15 +558,23 @@ impl App {
         // at the end of the line before instead — and is whole lines if it
         // started in the indent. So `dw` on a line's last word and `db` from
         // a line start both leave the line break alone.
-        if res.kind == Exclusive && end.line > start.line
-            && (end.col == 0 || (self.operators_see_rendered() && self.seen_col(end.line, 0) == end.col))
-        {
+        let trim = res.kind == Exclusive && end.line > start.line
+            && (end.col == 0 || (self.operators_see_rendered() && self.seen_col(end.line, 0) == end.col));
+        if trim {
             let line = end.line - 1;
-            if start.col <= self.first_non_blank(start.line) {
-                let at = self.linewise_start(start, start);
-                return self.operate_linewise(op, start.line, line, at);
-            }
             end = Cursor::new(line, self.buffer.line_len(line));
+        }
+        let whole_lines = trim && start.col <= self.first_non_blank(start.line);
+        // Keep word and character motions characterwise for the block
+        // check, even when Vim would promote a delete to whole lines.
+        let paragraph = matches!(m, Motion::ParagraphForward | Motion::ParagraphBack);
+        let kind = if paragraph && whole_lines { Linewise } else { res.kind };
+        if self.guard_drawn_range(op, start, end, kind) {
+            return;
+        }
+        if res.kind == Linewise || whole_lines {
+            let at = self.linewise_start(start, start);
+            return self.operate_linewise(op, start.line, end.line, at);
         }
         if op == Operator::Delete && self.delete_goes_linewise(start, end, inclusive) {
             return self.operate_linewise(op, start.line, end.line, start);

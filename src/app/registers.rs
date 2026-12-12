@@ -133,6 +133,7 @@ impl App {
         }
         let count = count.max(1);
         if reg.linewise {
+            self.forget_reading();
             reg.text = reg.text.repeat(count);
             let cur = self.buffer.cursor;
             // After a closed fold is after all of it, as in vim.
