@@ -2475,7 +2475,7 @@ fn locate(app: &App, area: Rect, col: u16, row: u16, clamp: bool) -> Option<(Cur
     // in another file. It selects the `![[…]]` line that produced it, which is
     // the only thing here the reader can actually edit.
     if !vr.editable {
-        if !app.view && app.cursor_line_rendered() && app.line_rendered(line) {
+        if !app.view && app.reveal() == crate::app::Reveal::Insert && app.line_rendered(line) {
             if let Some(top) = drawn_top(&cache, top + screen_row, cfg.editor.tab_width) {
                 return Some((top.cursor, Some(top)));
             }

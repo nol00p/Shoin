@@ -96,6 +96,11 @@ impl App {
     }
 }
 
+enum Edit<'a> {
+    Command(&'a Action, usize),
+    Range(Operator, Cursor, Cursor, motion::MotionKind),
+}
+
 /// What a Normal-mode command does on drawn blocks ([`App::drawn_block_command`]).
 enum OnBlock {
     /// Run the operator over whole lines `.0..=.1`, from `.2`.
@@ -124,98 +129,115 @@ impl App {
     /// refused with a flash, the text untouched. True when the command was
     /// handled here; a paste only has its cursor moved and runs after.
     pub(super) fn drawn_block_command(&mut self, action: &Action, count: usize) -> bool {
-        if self.view || self.mode != Mode::Normal || !edits_text(action) || !self.cursor_line_rendered() {
+        // Motions and objects pass through the same guard once their
+        // effective endpoints are known in verbs.rs.
+        match action {
+            Action::Operator { target: Target::Line | Target::Motion(Motion::Up | Motion::Down), .. } => {}
+            Action::Operator { .. } => return false,
+            _ if !edits_text(action) => return false,
+            _ => {}
+        }
+        self.guard_drawn_edit(Edit::Command(action, count))
+    }
+
+    pub(super) fn guard_drawn_range(&mut self, op: Operator, a: Cursor, b: Cursor, kind: motion::MotionKind) -> bool {
+        self.guard_drawn_edit(Edit::Range(op, a, b, kind))
+    }
+
+    fn guard_drawn_edit(&mut self, edit: Edit<'_>) -> bool {
+        use motion::MotionKind::{Inclusive, Linewise};
+        if self.mode != Mode::Normal || !self.renders_cursor_line() {
             return false;
         }
         self.refresh_blocks();
         let cursor = self.buffer.cursor;
-        // What needs `&mut self` is found before the rows are borrowed.
-        let object = match action {
-            Action::Operator { target: Target::Object { key, around }, .. } => self.object_bounds(*key, *around),
-            _ => None,
-        };
-        self.buffer.cursor = cursor;
-        let target = match action {
-            Action::Operator { target: Target::Motion(m), .. } if !matches!(m, Motion::Up | Motion::Down) => {
-                let m = self.resolve_screen_motion(*m);
-                motion::resolve(&self.buffer, m, count, self.viewport_height(), true, self.config.editor.tab_width)
-            }
-            _ => None,
-        };
         let area = Rect::new(0, 0, self.term_size.0, self.term_size.1);
         let last = self.buffer.last_line();
+        let folds = self.fold_hidden();
         let plan = frame::with_drawn_units(self, area, |unit| {
-            let of = |line: usize| unit(line).unwrap_or(line..line + 1);
-            let here = unit(cursor.line);
-            // `n` units past `from` downwards or upwards, and whether a block
-            // was among them; `None` when there are not that many.
-            let step = |from: Range<usize>, n: usize, down: bool, clamp: bool| {
-                let mut range = from;
-                let mut touched = here.is_some();
-                for _ in 0..n {
-                    let next = if down {
-                        (range.end <= last).then(|| of(range.end))
-                    } else {
-                        range.start.checked_sub(1).map(of)
-                    };
-                    let Some(next) = next else {
-                        if clamp { break }
-                        return None;
-                    };
-                    touched |= unit(next.start).is_some();
-                    range = range.start.min(next.start)..range.end.max(next.end);
-                }
-                Some((range, touched))
+            let of = |line: usize| {
+                let head = folds.shown(line);
+                unit(head).unwrap_or_else(|| head..folds.last_of(head) + 1)
             };
-            let lines = |op: Operator, (range, touched): (Range<usize>, bool)| {
-                if !touched {
-                    return OnBlock::Pass;
-                }
+            let here = unit(cursor.line);
+            let lines = |op: Operator, range: Range<usize>| {
                 if matches!(op, Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase) {
                     return OnBlock::Refuse;
                 }
-                // A yank leaves the cursor where it was when the range starts
-                // with the cursor's own block or line, as `yy` and `yj` do.
                 let start = if of(cursor.line).start == range.start { cursor } else { Cursor::new(range.start, 0) };
                 OnBlock::Lines(op, range.start, range.end - 1, start)
             };
-            match *action {
-                Action::Operator { op, target: Target::Line } => lines(op, step(of(cursor.line), count - 1, true, true).unwrap()),
-                Action::Operator { op, target: Target::Motion(m @ (Motion::Up | Motion::Down)) } => {
-                    match step(of(cursor.line), count, m == Motion::Down, false) {
-                        Some(found) => lines(op, found),
-                        None if here.is_some() => OnBlock::Nothing,
-                        None => OnBlock::Pass,
-                    }
-                }
-                Action::Operator { op, target: Target::Motion(_) } => match target {
-                    Some(res) if !of(cursor.line).contains(&res.target.line) => {
-                        let linewise = res.kind == motion::MotionKind::Linewise;
-                        if here.is_none() && !(linewise && unit(res.target.line).is_some()) {
-                            return OnBlock::Pass;
+            // Clamp at the last unit reached. Never reinterpret the same
+            // count as source lines after crossing a drawing.
+            let step = |op, n, down, vertical| {
+                let mut range = of(cursor.line);
+                let mut touched = here.is_some();
+                for i in 0..n {
+                    let next = if down {
+                        (range.end <= last).then_some(range.end)
+                    } else {
+                        range.start.checked_sub(1)
+                    };
+                    let Some(next) = next else {
+                        if vertical && i == 0 && touched {
+                            return OnBlock::Nothing;
                         }
-                        let (lo, hi) = (cursor.line.min(res.target.line), cursor.line.max(res.target.line));
-                        lines(op, (of(lo).start..of(hi).end, true))
+                        break;
+                    };
+                    touched |= unit(next).is_some();
+                    let next = of(next);
+                    range = range.start.min(next.start)..range.end.max(next.end);
+                }
+                if touched { lines(op, range) } else { OnBlock::Pass }
+            };
+            // Only the two edges can split a unit. Check the origin too:
+            // an exclusive backward motion can exclude the entire row the
+            // user is on (db at the start of an embed).
+            let (action, count) = match edit {
+                Edit::Command(action, count) => (action, count),
+                Edit::Range(op, a, b, kind) => {
+                    let first = unit(a.line);
+                    let end = unit(b.line);
+                    if kind == Linewise {
+                        return if first.is_some() || end.is_some() || here.is_some() {
+                            lines(op, of(a.line).start..of(b.line).end)
+                        } else {
+                            OnBlock::Pass
+                        };
                     }
-                    _ if here.is_some() => OnBlock::Refuse,
-                    _ => OnBlock::Pass,
-                },
-                Action::Operator { op, target: Target::Object { .. } } if here.is_some() => match object {
-                    Some((first, last, linewise)) if linewise || first.line != last.line => {
-                        lines(op, (of(first.line).start..of(last.line).end, true))
-                    }
-                    _ => OnBlock::Refuse,
-                },
+                    let covered = |block: Range<usize>| {
+                        let starts_before = a.line < block.start || (a.line == block.start && a.col == 0);
+                        let ends_after = b.line >= block.end || (b.line + 1 == block.end
+                            && b.col + usize::from(kind == Inclusive) >= self.buffer.line_len(b.line));
+                        starts_before && ends_after
+                    };
+                    return if [first, end, here].into_iter().flatten().any(|block| !covered(block)) {
+                        OnBlock::Refuse
+                    } else {
+                        OnBlock::Pass
+                    };
+                }
+            };
+            match *action {
+                Action::Operator { op, target: Target::Line } => step(op, count - 1, true, false),
+                Action::Operator { op, target: Target::Motion(m @ (Motion::Up | Motion::Down)) } => {
+                    step(op, count, m == Motion::Down, true)
+                }
+                Action::YankLine => step(Operator::Yank, count - 1, true, false),
+                Action::DeleteToEol | Action::ChangeToEol => {
+                    let op = if *action == Action::DeleteToEol { Operator::Delete } else { Operator::Change };
+                    if here.is_some() { step(op, count - 1, true, false) } else { OnBlock::Pass }
+                }
+                Action::JoinLines => {
+                    let end = cursor.line.saturating_add(count.max(2) - 1).min(last);
+                    if (cursor.line..=end).any(|line| unit(line).is_some()) { OnBlock::Refuse } else { OnBlock::Pass }
+                }
                 _ if here.is_none() => OnBlock::Pass,
-                Action::DeleteToEol => lines(Operator::Delete, step(of(cursor.line), count - 1, true, true).unwrap()),
-                Action::ChangeToEol => lines(Operator::Change, step(of(cursor.line), count - 1, true, true).unwrap()),
-                Action::YankLine => lines(Operator::Yank, step(of(cursor.line), count - 1, true, true).unwrap()),
                 Action::PasteAfter | Action::PasteBefore => {
                     let block = of(cursor.line);
                     let line = if *action == Action::PasteAfter { block.end - 1 } else { block.start };
                     OnBlock::Paste(Cursor::new(line, 0))
                 }
-                Action::Operator { .. } => OnBlock::Pass,
                 _ => OnBlock::Refuse,
             }
         });

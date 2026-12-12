@@ -472,6 +472,10 @@ impl App {
             self.buffer.cursor = home;
             last = self.idx_to_cursor(end - 1);
         }
+        let kind = if linewise { motion::MotionKind::Linewise } else { motion::MotionKind::Inclusive };
+        if self.guard_drawn_range(op, first, last, kind) {
+            return;
+        }
         if matches!(op, Operator::Indent | Operator::Outdent) && matches!(obj, 'l' | 'L') {
             // `iL` shifts its items as `al` shifts one: they nest under the
             // item before them, or leave their parent.
@@ -522,12 +526,11 @@ impl App {
             _ => motion::resolve(&self.buffer, m, count, page, true, self.config.editor.tab_width),
         };
         let Some(res) = res else {
-            return self.operate_on_nothing(op, m);
+            if !self.guard_drawn_range(op, from, from, Exclusive) {
+                self.operate_on_nothing(op, m);
+            }
+            return;
         };
-        if res.kind == Linewise {
-            let start = self.linewise_start(from, res.target);
-            return self.operate_linewise(op, from.line, res.target.line, start);
-        }
         let inclusive = res.kind == Inclusive;
         let (start, mut end) = if (res.target.line, res.target.col) < (from.line, from.col) {
             (res.target, from)
@@ -539,13 +542,22 @@ impl App {
         // at the end of the line before instead — and is whole lines if it
         // started in the indent. So `dw` on a line's last word and `db` from
         // a line start both leave the line break alone.
-        if res.kind == Exclusive && end.col == 0 && end.line > start.line {
+        let trim = res.kind == Exclusive && end.col == 0 && end.line > start.line;
+        if trim {
             let line = end.line - 1;
-            if start.col <= self.first_non_blank(start.line) {
-                let at = self.linewise_start(start, start);
-                return self.operate_linewise(op, start.line, line, at);
-            }
             end = Cursor::new(line, self.buffer.line_len(line));
+        }
+        let whole_lines = trim && start.col <= self.first_non_blank(start.line);
+        // Keep word and character motions characterwise for the block
+        // check, even when Vim would promote a delete to whole lines.
+        let paragraph = matches!(m, Motion::ParagraphForward | Motion::ParagraphBack);
+        let kind = if paragraph && whole_lines { Linewise } else { res.kind };
+        if self.guard_drawn_range(op, start, end, kind) {
+            return;
+        }
+        if res.kind == Linewise || whole_lines {
+            let at = self.linewise_start(start, start);
+            return self.operate_linewise(op, start.line, end.line, at);
         }
         if op == Operator::Delete && self.delete_goes_linewise(start, end, inclusive) {
             return self.operate_linewise(op, start.line, end.line, start);

@@ -229,6 +229,114 @@ mod file_tests {
     }
 
     #[test]
+    fn random_operators_never_leave_block_fragments() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.0.join("frag.md"), "fragment\n").unwrap();
+        let stub = fixture.0.join("renderer");
+        std::fs::write(&stub, "#!/bin/sh\ncat >/dev/null\necho diagram\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let blocks = [FRACTION, "```mermaid\ngraph TD\nA-->B\n```", "![[frag]]"];
+        let mut seed = 217u64;
+        let mut pick = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 32) as usize % n
+        };
+        for _ in 0..24 {
+            let mut parts = [blocks[0], blocks[1], blocks[2], "xx zz", "zz", "", "xx"];
+            for i in 1..parts.len() {
+                parts.swap(i, pick(i + 1));
+            }
+            let source = format!("{}\n", parts.join("\n"));
+            let mut cfg = config();
+            cfg.markdown.mermaid_renderer = Some(stub.to_string_lossy().into_owned());
+            let mut a = fixture.app(&source, cfg);
+            a.embed_mode = crate::transclude::Mode::Short;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            a.term_size = (60, 32);
+            let area = Rect::new(0, 0, 60, 32);
+            for _ in 0..24 {
+                while !frame::with_drawn_units(&a, area, |unit| {
+                    (0..=a.buffer.last_line()).filter(|&i| unit(i).is_some_and(|r| r.start == i)).count() == 3
+                }).unwrap() {
+                    assert!(Instant::now() < deadline, "{source}");
+                    draw(&mut a);
+                    a.poll_mermaid();
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                let line = pick(a.buffer.last_line() + 1);
+                let col = pick(a.buffer.line_len(line).max(1));
+                a.buffer.cursor = Cursor::new(line, col);
+                a.forget_reading();
+                let op = ["d", "c", "y"][pick(3)];
+                let motions = ["j", "k", "$", "w", "e", "b", "G", "gg", "}", "{", "aw", "iw", op];
+                let keys = format!("{op}{}{}", 1 + pick(6), motions[pick(motions.len())]);
+                feed(&mut a, &keys);
+                // Only plain text uses x, z and spaces. Strip intact blocks
+                // on line boundaries and reject any remaining source.
+                let after = text(&a);
+                let mut rest = format!("\n{after}\n");
+                for block in blocks {
+                    rest = rest.replace(&format!("\n{block}\n"), "\n");
+                }
+                assert!(rest.chars().all(|c| "xz \n".contains(c)),
+                    "{line}:{col} {keys} on {source:?} gave {after:?}");
+                if a.mode == Mode::Insert {
+                    key(&mut a, KeyCode::Esc);
+                }
+                if text(&a) != source {
+                    feed(&mut a, "u");
+                    assert_eq!(text(&a), source);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn word_back_from_embed_cannot_delete_preceding_text() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.0.join("frag.md"), "fragment one\nfragment two\n").unwrap();
+        let source = "important text\n![[frag]]\nafter\n";
+        let mut a = fixture.app(source, config());
+        a.embed_mode = crate::transclude::Mode::Short;
+        feed(&mut a, "jdb");
+        assert_eq!(text(&a), source);
+        assert!(flash(&a).contains("drawn block"));
+    }
+
+    #[test]
+    fn pasted_embed_starts_on_its_own_first_row() {
+        let fixture = Fixture::new();
+        for name in ["alpha", "beta"] {
+            std::fs::write(fixture.0.join(format!("{name}.md")), format!("{name} one\n{name} two\n")).unwrap();
+        }
+        let mut a = fixture.app("![[alpha]]\n\n![[beta]]\nend", config());
+        a.embed_mode = crate::transclude::Mode::Short;
+        feed(&mut a, "yy3G2j");
+        on(&mut a, "beta two");
+        feed(&mut a, "P");
+        assert_eq!(a.buffer.cursor.line, 2);
+        assert_eq!(draw(&mut a).0, {
+            a.forget_reading();
+            draw(&mut a).0
+        });
+    }
+
+    #[test]
+    fn click_after_hidden_search_uses_the_clicked_row() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.0.join("frag.md"), "fragment one\nfragment two\n").unwrap();
+        let mut a = fixture.app("top\n[link](https://hidden)\n\n![[frag]]\nend", config());
+        a.embed_mode = crate::transclude::Mode::Short;
+        feed(&mut a, "/hidden");
+        key(&mut a, KeyCode::Enter);
+        assert!(!a.cursor_line_rendered());
+        let (caret, rows) = draw(&mut a);
+        let y = rows.iter().position(|row| row.contains("fragment two")).unwrap();
+        click(&mut a, Position::new(caret.x, y as u16));
+        on(&mut a, "fragment two");
+    }
+
+    #[test]
     fn expanded_embed_rows_share_the_editable_host_line() {
         let fixture = Fixture::new();
         std::fs::write(fixture.0.join("frag.md"), (1..=20).map(|i| format!("fragment {i:02}\n")).collect::<String>()).unwrap();
@@ -712,4 +820,53 @@ fn ctrl_e_and_ctrl_y_scroll_under_a_cursor_on_a_drawn_row() {
     assert_eq!(usize::from(at.y), top, "{}", rows.join("\n"));
     assert!(rows[top].contains('v'), "{}", rows.join("\n"));
     assert!(app.buffer.cursor.line > 24, "on a later row's line");
+}
+
+const FRACTION: &str = "$$\n\\frac{a}{b}\n$$";
+
+#[test]
+fn counts_clamp_at_the_last_visible_unit() {
+    for (source, keys) in [(format!("top\n{FRACTION}"), "d2j"), (format!("{FRACTION}\nend"), "Gd2k")] {
+        let mut a = app(&source);
+        feed(&mut a, keys);
+        assert_eq!(text(&a), "", "{keys}");
+    }
+}
+
+#[test]
+fn character_edits_from_text_cannot_cut_a_block() {
+    for keys in ["d2$", "c2$", "y2$", "2D", "2C", "J"] {
+        let mut a = app(TWO_BLOCKS);
+        feed(&mut a, keys);
+        assert_eq!(text(&a), TWO_BLOCKS, "{keys}");
+        assert!(flash(&a).contains("drawn block"), "{keys}");
+    }
+}
+
+#[test]
+fn paragraph_delete_keeps_the_separator() {
+    let mut a = app(&format!("top\n{FRACTION}\n\nnext"));
+    feed(&mut a, "jd}");
+    assert_eq!(text(&a), "top\n\nnext");
+}
+
+#[test]
+fn buffer_motions_within_a_block_take_it_whole() {
+    for (source, keys, want) in [(format!("top\n{FRACTION}"), "jdG", "top\n"),
+                                 (format!("{FRACTION}\nend"), "dgg", "end")] {
+        let mut a = app(&source);
+        feed(&mut a, keys);
+        assert_eq!(text(&a), want, "{keys}");
+    }
+}
+
+#[test]
+fn folds_and_drawings_count_as_single_units() {
+    for keys in ["3dd", "d2j"] {
+        let mut a = app(&format!("{FRACTION}\n# Fold\nhidden\nmore\n# Next\ntail"));
+        feed(&mut a, "4Gzcgg");
+        assert_eq!(a.shown_step(3, true, 1), Some(6));
+        feed(&mut a, keys);
+        assert_eq!(text(&a), "tail", "{keys}");
+    }
 }
