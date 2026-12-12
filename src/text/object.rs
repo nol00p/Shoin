@@ -67,10 +67,16 @@ pub fn resolve(buffer: &Buffer, lists: &Lists, key: char, around: bool) -> Optio
 /// right, exactly as in vim. Never crosses a line.
 fn word(buffer: &Buffer, cursor: Cursor, around: bool, big: bool) -> Option<ObjectRange> {
     let chars: Vec<char> = buffer.line_text(cursor.line).chars().collect();
+    let base = buffer.rope.line_to_char(cursor.line);
+    let r = word_at(&chars, cursor.col, around, big)?;
+    ObjectRange::chars(base + r.start, base + r.end)
+}
+
+/// Resolve against an already projected line, so a count can reuse it.
+pub fn word_at(chars: &[char], col: usize, around: bool, big: bool) -> Option<ObjectRange> {
     if chars.is_empty() {
         return None;
     }
-    let base = buffer.rope.line_to_char(cursor.line);
     let class = |c: char| {
         if big {
             u8::from(!c.is_whitespace())
@@ -79,7 +85,7 @@ fn word(buffer: &Buffer, cursor: Cursor, around: bool, big: bool) -> Option<Obje
         }
     };
 
-    let col = cursor.col.min(chars.len() - 1);
+    let col = col.min(chars.len() - 1);
     let k = class(chars[col]);
     let mut s = col;
     while s > 0 && class(chars[s - 1]) == k {
@@ -113,7 +119,7 @@ fn word(buffer: &Buffer, cursor: Cursor, around: bool, big: bool) -> Option<Obje
             }
         }
     }
-    ObjectRange::chars(base + s, base + e)
+    ObjectRange::chars(s, e)
 }
 
 /// The contiguous run of non-blank lines around `line`. A run of blank lines is

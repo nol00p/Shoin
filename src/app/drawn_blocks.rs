@@ -105,6 +105,8 @@ enum Edit<'a> {
 enum OnBlock {
     /// Run the operator over whole lines `.0..=.1`, from `.2`.
     Lines(Operator, usize, usize, Cursor),
+    /// A complete drawing followed by a possibly partial text line.
+    Chars(Operator, Cursor, Cursor, bool, Range<usize>),
     /// A characterwise edit of what is drawn: refused.
     Refuse,
     /// Paste from this cursor (after or before its line) when the register
@@ -211,11 +213,18 @@ impl App {
                             && b.col + usize::from(kind == Inclusive) >= self.buffer.line_len(b.line));
                         starts_before && ends_after
                     };
-                    return if [first, end, here].into_iter().flatten().any(|block| !covered(block)) {
-                        OnBlock::Refuse
-                    } else {
-                        OnBlock::Pass
-                    };
+                    if [first.clone(), end, here].into_iter().flatten().any(|block| !covered(block)) {
+                        return OnBlock::Refuse;
+                    }
+                    // A drawing's opener is source, never a heading or list
+                    // prefix to retain on the first line of a rendered cut.
+                    if let Some(block) = first {
+                        if b.col + usize::from(kind == Inclusive) >= self.buffer.line_len(b.line) {
+                            return lines(op, a.line..b.line + 1);
+                        }
+                        return OnBlock::Chars(op, a, b, kind == Inclusive, block);
+                    }
+                    return OnBlock::Pass;
                 }
             };
             match *action {
@@ -266,6 +275,15 @@ impl App {
                     }
                     None => false,
                 }
+            }
+            OnBlock::Chars(op, a, b, inclusive, block) => {
+                if op != Operator::Yank {
+                    self.forget_reading();
+                }
+                self.drawn_source = Some((self.buffer.revision, block));
+                self.operate_charwise(op, a, b, inclusive);
+                self.drawn_source = None;
+                true
             }
             OnBlock::Lines(op, first, last, start) => {
                 if op != Operator::Yank {

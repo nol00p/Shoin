@@ -131,9 +131,10 @@ impl App {
         if count > 1 && count.saturating_mul(reg.text.len()) > PASTE_LIMIT {
             return self.notify("paste: too large", FlashKind::Error);
         }
-        reg.text = reg.text.repeat(count.max(1));
+        let count = count.max(1);
         if reg.linewise {
             self.forget_reading();
+            reg.text = reg.text.repeat(count);
             let cur = self.buffer.cursor;
             // After a closed fold is after all of it, as in vim.
             let line = if after { self.fold_hidden().last_of(cur.line) + 1 } else { cur.line };
@@ -157,6 +158,10 @@ impl App {
             } else {
                 cur.col
             };
+            if self.put_rendered(cur, after, &reg.text, count) {
+                return;
+            }
+            reg.text = reg.text.repeat(count);
             let at = Cursor::new(cur.line, col);
             if self.buffer.insert_str(at, &reg.text) {
                 // On the last character of one line of text; at the start of

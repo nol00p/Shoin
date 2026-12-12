@@ -493,8 +493,7 @@ fn the_first_key_on_a_heading_acts_on_its_text() {
         ("aZ\x1b", "# TZitle\nbody\n"),
         ("rZ", "# Zitle\nbody\n"),
         ("~", "# title\nbody\n"),
-        // Normal mode binds no `s`: nothing changes, `Z` is unbound too.
-        ("sZ", "# Title\nbody\n"),
+        ("sZ\x1b", "# Zitle\nbody\n"),
     ];
     for (keys, want) in cases {
         let mut app = app_rendered("# Title\nbody\n");

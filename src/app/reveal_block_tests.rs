@@ -484,7 +484,7 @@ fn register(app: &App) -> (String, bool) {
 
 #[test]
 fn character_edits_on_a_drawn_row_are_refused() {
-    for keys in ["x", "X", "rz", "~", "J", "dw", "cw", "yw", "dl", "d$", "ciw", "gUU", "3x", ">w"] {
+    for keys in ["x", "X", "s", "rz", "~", "J", "dw", "cw", "yw", "dl", "d$", "ciw", "gUU", "3x", ">w"] {
         let mut app = app(MATRIX);
         feed(&mut app, "3j");
         on(&mut app, "c  d");
@@ -869,4 +869,16 @@ fn folds_and_drawings_count_as_single_units() {
         feed(&mut a, keys);
         assert_eq!(text(&a), "tail", "{keys}");
     }
+}
+
+#[test]
+fn whole_drawing_and_part_of_rendered_text_share_one_cut() {
+    let source = format!("{FRACTION}\n**xx** zz");
+    let mut a = app(&source);
+    a.buffer.cursor = Cursor::new(3, 7);
+    feed(&mut a, "d{");
+    assert_eq!(text(&a), "zz");
+    assert_eq!(register(&a), (format!("{FRACTION}\n**xx** "), false));
+    feed(&mut a, "u");
+    assert_eq!(text(&a), source);
 }
