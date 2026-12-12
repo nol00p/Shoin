@@ -436,7 +436,7 @@ impl ConcealMap {
         (text, out)
     }
 
-    fn seek_index(&self) -> &DisplayIndex {
+    fn display_lookup(&self) -> &DisplayIndex {
         self.display_index.get_or_init(|| {
             let (mut src, mut disp) = (0, 0);
             let mut replacement_bytes = Vec::new();
@@ -470,14 +470,14 @@ impl ConcealMap {
 
     pub(super) fn display_len(&self, source_len: usize) -> usize {
         self.ops.last().map_or(source_len, |op| {
-            self.seek_index().ends.last().unwrap() + (source_len - op.range().end)
+            self.display_lookup().ends.last().unwrap() + (source_len - op.range().end)
         })
     }
 
     /// Find the first op with output at or after this display column, and
     /// the beginning of the unchanged text immediately before that op.
     fn seek_display(&self, col: usize) -> (usize, usize, usize) {
-        let ends = &self.seek_index().ends;
+        let ends = &self.display_lookup().ends;
         let next = ends.partition_point(|&end| end <= col);
         if next == 0 {
             (0, 0, 0)
@@ -507,7 +507,7 @@ impl ConcealMap {
                 // Seeking skips hides. A replacement can inherit only the
                 // style of its first source column.
                 let col = op.unwrap().range().start;
-                let end = self.seek_index().ends[next].min(window.end);
+                let end = self.display_lookup().ends[next].min(window.end);
                 (col..col + 1, end, Some((next, plain_end)))
             };
             let display = start..end;
@@ -529,7 +529,7 @@ impl ConcealMap {
         let (byte, skip) = if block == 0 {
             (0, start)
         } else {
-            let indices = &self.seek_index().replacement_bytes;
+            let indices = &self.display_lookup().replacement_bytes;
             let index = indices.binary_search_by_key(&op, |(op, _)| *op).unwrap();
             (indices[index].1[block], start % REPLACEMENT_STEP)
         };
@@ -570,7 +570,7 @@ impl ConcealMap {
         for run in self.display_runs(window.clone()) {
             if let Some((op, plain_end)) = run.replacement {
                 let Conceal::Replace { text, style, .. } = &self.ops[op] else { unreachable!() };
-                let len = self.seek_index().ends[op] - plain_end;
+                let len = self.display_lookup().ends[op] - plain_end;
                 let chars = self.replacement_suffix(op, text, len, run.display.start - plain_end);
                 for (at, ch) in run.display.zip(chars) {
                     push(ch, run.source.start, *style, at);

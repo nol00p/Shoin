@@ -24,7 +24,7 @@ drawn, past a heading's `#`s, a bullet or a quote bar. `f`, `t` and their
 repeats find the characters drawn. Inline math is one place to stand on. `i`, `a`, `o` and the other Insert keys show the line's
 source. `gf` and `gx` follow a link from its text.
 
-Laid-out math, Mermaid diagrams, tables and expanded embeds stay drawn
+Laid-out math, Mermaid diagrams and expanded embeds stay drawn
 under the cursor in Normal mode. `j` and `k` step through their rows, and
 `i`, `a` or `o` show the source at the line that drew the row. To an edit in
 Normal mode a drawn block is one piece: `dd`, `yy`, `cc` and `>>` take all of
@@ -88,6 +88,8 @@ configured local renderer. See [Mermaid](mermaid.md) for setup and examples.
   refused, and so are `gU` and `gu`. A characterwise register doesn't paste
   onto a drawn row; a linewise one goes after the block, or before it with
   `P`.
+- Table rows are editable text. `x` deletes a character in a cell and `dd`
+  deletes one row.
 - Table rows never wrap. A row wider than the pane stays on one line and is
   clipped at the edge. Shoin lines the columns up in the file when you
   leave Insert, or on `ga`. See [Writing](writing.md#writer-verbs).

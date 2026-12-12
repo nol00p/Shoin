@@ -655,7 +655,7 @@ dd cc yy :: the whole line
 > < :: indent · outdent. >> and << take whole lines
 gu gU g~ :: lowercase · uppercase · toggle case. guu gUU g~~ take whole lines
 2d3w :: counts multiply — this deletes six words
-> On drawn math, a Mermaid diagram, a table or an embed, dd yy cc >> and d over lines take the whole block, delimiters included, and p puts it back whole. x r ~ J dw are refused: press i to edit its source.
+> On drawn math, a Mermaid diagram or an embed, dd yy cc >> and d over lines take the whole block, delimiters included, and p puts it back whole. x r ~ J dw are refused: press i to edit its source.
 
 ## Quick edits
 x X :: delete the character under · before the cursor

@@ -1925,7 +1925,7 @@ pub struct ReadingTop {
     /// The line that owns the drawing, which may be the source block's opener.
     line: usize,
     /// Which of the line's rows it is, line spacing's included.
-    within: usize,
+    pub(crate) within: usize,
     /// For a row of the line's text, the column of the drawn text it starts
     /// at: what finds it again once the line has wrapped another way.
     col: Option<usize>,
@@ -2250,8 +2250,8 @@ pub(crate) fn drawn_edit_line(app: &App, area: Rect) -> Option<usize> {
 }
 
 /// The source lines drawn as one block that holds `line`: a laid-out
-/// display math block or Mermaid fence, delimiters included, an expanded
-/// embed's `![[…]]` line, a table's rows. `None` for a line drawn as text.
+/// display math block or Mermaid fence, delimiters included, or an expanded
+/// embed's `![[…]]` line. `None` for a line drawn as text.
 /// Normal-mode operators take such a block whole (`App::drawn_block_command`).
 fn drawn_unit(app: &App, cache: &RenderCache, line: usize) -> Option<std::ops::Range<usize>> {
     use crate::render::hidden;
@@ -2261,12 +2261,6 @@ fn drawn_unit(app: &App, cache: &RenderCache, line: usize) -> Option<std::ops::R
     };
     if let Some(block) = hidden::math_block_at(blocks, line).or_else(|| hidden::mermaid_block_at(blocks, line)) {
         return drawn(block.start).then_some(block);
-    }
-    let table = |at: usize| blocks.kinds.get(at) == Some(&BlockKind::Table);
-    if table(line) && app.config.layout.conceal && app.config.markdown.tables {
-        let start = (0..line).rev().take_while(|&at| table(at)).last().unwrap_or(line);
-        let end = (line..).take_while(|&at| table(at)).last().unwrap_or(line) + 1;
-        return Some(start..end);
     }
     drawn(line).then(|| line..line + 1)
 }

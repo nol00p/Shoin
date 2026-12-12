@@ -488,18 +488,20 @@ fn line_motions_from_a_drawn_row_take_whole_blocks() {
 }
 
 #[test]
-fn a_table_is_one_unit() {
+fn table_cells_and_rows_edit_like_text() {
     let table = "before\n\n| left | right |\n| --- | --- |\n| one | two |\n| three | four |\n\nafter";
     let mut app = app(table);
     feed(&mut app, "4j");
     on(&mut app, "one");
-    feed(&mut app, "x");
-    assert_eq!(text(&app), table);
-    assert!(flash(&app).contains("drawn block"), "{}", flash(&app));
-    feed(&mut app, "dd");
-    assert_eq!(text(&app), "before\n\n\nafter");
+    feed(&mut app, "2lx");
+    assert_eq!(text(&app), table.replace("one", "ne"));
+    feed(&mut app, "udd");
+    assert_eq!(text(&app), table.replace("| one | two |\n", ""));
+    on(&mut app, "three");
     feed(&mut app, "u");
     assert_eq!(text(&app), table);
+    feed(&mut app, "02ldw");
+    assert_eq!(text(&app), table.replace("one ", ""));
 }
 
 #[test]

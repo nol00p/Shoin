@@ -1593,6 +1593,14 @@ impl App {
         }
     }
 
+    fn set_scroll_cursor(&mut self, cursor: Cursor, kept: Option<frame::ReadingTop>) {
+        if self.buffer.cursor != cursor {
+            self.buffer.cursor = cursor;
+            self.settle_reveal();
+        }
+        self.keep_drawn_row(kept);
+    }
+
     /// Scroll the focused pane `delta` rows, down when positive. Typewriter
     /// and read-only mode tie the view to the cursor, so there the cursor is
     /// what moves; elsewhere the page moves and the cursor only follows when
@@ -1605,9 +1613,7 @@ impl App {
         }
         let area = Rect { x: 0, y: 0, width: self.term_size.0, height: self.term_size.1 };
         let Some((mut top, cursor, kept, at)) = frame::scrolled_view(self, area, delta) else { return };
-        self.buffer.cursor = cursor;
-        // A cursor on a drawn block's row keeps its row (`drawn_blocks.rs`).
-        self.keep_drawn_row(kept);
+        self.set_scroll_cursor(cursor, kept);
         // The cursor's move can draw the lines it left and reached another
         // way: a line's markers shown, a display block's source in place of
         // its layout. The rows the view and the cursor were chosen in are
@@ -1626,7 +1632,7 @@ impl App {
         // block going down, on its line going up), and the view gives way
         // to show it, as the frame would: past the window the scroll asked
         // for, so the view still moves at least that far.
-        let mut seen = vec![(cursor, kept)];
+        let mut seen = vec![(self.buffer.cursor, kept)];
         let mut settled = false;
         for _ in 0..4 {
             self.active = self.active_set(self.anchor);
@@ -1635,26 +1641,23 @@ impl App {
                 break;
             };
             top = t;
-            if c == self.buffer.cursor {
-                // Rows of one diagram share a cursor: keep the row reached.
-                self.keep_drawn_row(kept);
+            self.set_scroll_cursor(c, kept);
+            let current = (self.buffer.cursor, kept);
+            if seen.last() == Some(&current) {
                 settled = true;
                 break;
             }
-            if let Some(i) = seen.iter().position(|&(s, _)| s == c) {
-                let place = |s: &&(Cursor, Option<frame::ReadingTop>)| (s.0.line, s.0.col);
+            if let Some(i) = seen.iter().position(|&s| s == current) {
+                let place = |s: &&(Cursor, Option<frame::ReadingTop>)| (s.0.line, s.0.col, s.1.map(|r| r.within));
                 let rest = match delta > 0 {
                     true => seen[i..].iter().max_by_key(place),
                     false => seen[i..].iter().min_by_key(place),
                 };
-                let (rest, rest_kept) = rest.copied().unwrap_or((c, kept));
-                self.buffer.cursor = rest;
-                self.keep_drawn_row(rest_kept);
+                let (rest, rest_kept) = rest.copied().unwrap_or(current);
+                self.set_scroll_cursor(rest, rest_kept);
                 break;
             }
-            seen.push((c, kept));
-            self.buffer.cursor = c;
-            self.keep_drawn_row(kept);
+            seen.push(current);
         }
         if !settled {
             self.active = self.active_set(self.anchor);
