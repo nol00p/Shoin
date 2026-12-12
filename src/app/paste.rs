@@ -92,7 +92,9 @@ impl App {
         }
         self.insert_pasted(&text, inserting);
         if inserting {
-            self.buffer.history.split();
+            if !self.rendered_change {
+                self.buffer.history.split();
+            }
         } else {
             self.buffer.history.end_group();
         }

@@ -41,6 +41,7 @@ acts on whole lines.
 | `D` `C` | delete / change to the end of the line |
 | `Y` | yank whole lines, like `yy` |
 | `x` `X` | delete the character under / before the cursor |
+| `s` | on a rendered line with `reveal = "insert"`, replace the character under the cursor and enter Insert |
 | `r` | replace the character under the cursor with the next character you type; `Tab` inserts a tab or spaces to the next stop, `Enter` splits the line |
 | `~` | toggle case |
 | `J` | join with the next line |

@@ -400,6 +400,10 @@ pub struct App {
     /// it: Esc, Ctrl-C, Enter or moving to another line take it back
     /// (vim's 'autoindent'). See [`App::settle_indent`].
     cc_indent: Option<insert::LaidIndent>,
+    /// Markers a change kept around what it replaced, taken back on Esc
+    /// when nothing was typed ([`rendered_ops::KeptPair`]).
+    kept_pair: Option<rendered_ops::KeptPair>,
+    rendered_change: bool,
 
     /// User `[keys.*]` bindings overlaid on the built-in grammar.
     keymap: Keymap,
@@ -919,6 +923,7 @@ mod writer;
 mod lists;
 mod folds;
 mod registers;
+mod rendered_ops;
 mod visual;
 mod insert;
 mod prompts;
@@ -1055,6 +1060,8 @@ impl App {
             insert_repeat: None,
             replaying_insert: false,
             cc_indent: None,
+            kept_pair: None,
+            rendered_change: false,
             keymap,
             image_protocol: crate::image::detect(),
             images: std::cell::RefCell::new(Vec::new()),
@@ -2419,6 +2426,9 @@ mod tex_math_tests;
 
 #[cfg(test)]
 mod perf;
+
+#[cfg(test)]
+mod reveal_operator_tests;
 
 #[cfg(test)]
 mod scroll_tests;

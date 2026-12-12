@@ -74,11 +74,10 @@ fn scan_chars(chars: &[char], cfg: &MarkdownConfig) -> Vec<InlineSpan> {
 /// (`**see [docs](u)**`), and those links' text again
 /// (`**see [_docs_](u)**`).
 ///
-/// The spans are in order of their start. Those after a span that start in
-/// its body lie wholly in it, and are the only ones that overlap another;
-/// the rest keep `scan`'s guarantees. Emphasis is not read for emphasis or
-/// code, as at the top level (`**a _b_**` shows the underscores), and an
-/// image's alt text is plain. Export reads `scan` and nests on its own.
+/// The spans are ordered by source position, with each outer span before
+/// the spans inside it. A complete emphasis wrapper can nest inside another
+/// one (`**_x_**`). Embedded emphasis amid other prose and code retain the
+/// top-level scanner's treatment, and an image's alt text is plain.
 pub fn scan_styled(line: &str, cfg: &MarkdownConfig) -> Vec<InlineSpan> {
     let chars: Vec<char> = line.chars().collect();
     let spans = scan_chars(&chars, cfg);
@@ -90,40 +89,34 @@ pub fn scan_styled(line: &str, cfg: &MarkdownConfig) -> Vec<InlineSpan> {
     out
 }
 
-/// `scan_styled`'s walk: each span in `spans`, then what its body holds.
-/// `in_link` is set inside a link's text, where no link is read.
-///
-/// A link's text holds no link and an emphasis no emphasis, so this goes
-/// three levels at most: emphasis, a link in it, emphasis in that.
+/// Walk the styled spans, keeping only constructs supported in each body.
 fn styled_into(chars: &[char], spans: Vec<InlineSpan>, in_link: bool, cfg: &MarkdownConfig, out: &mut Vec<InlineSpan>) {
     for sp in spans {
-        let keep: Option<Keep> = match sp.kind {
-            Inline::Link => Some(|k| !is_link_like(k)),
-            kind if is_prose_wrap(kind) && !in_link => Some(is_link_like),
-            _ => None,
-        };
-        let body = sp.inner.clone();
         let link = sp.kind == Inline::Link;
+        let prose = is_prose_wrap(sp.kind);
+        let body = sp.inner.clone();
+        let body_chars = &chars[body.clone()];
+        let nested = prose && matches!(body_chars.first(), Some('*' | '_' | '~' | '='))
+            && body_chars.first() == body_chars.last();
+        let links = prose && !in_link;
+        let off = body.start;
         out.push(sp);
-        if let Some(keep) = keep {
-            let off = body.start;
-            let atoms = tight(&chars[body.clone()], cfg);
-            // Emphasis keeps only links, which only the first pass finds: a
-            // body where it found none holds nothing more to read.
-            if link || atoms.iter().any(|s| keep(s.kind)) {
-                let held: Vec<InlineSpan> = loose(&chars[body], atoms, cfg)
-                    .into_iter()
-                    .filter(|s| keep(s.kind))
-                    .map(|s| s.shifted(off))
-                    .collect();
-                styled_into(chars, held, in_link || link, cfg, out);
-            }
+        if !link && !links && !nested {
+            continue;
+        }
+        let atoms = tight(body_chars, cfg);
+        if link || nested || atoms.iter().any(|s| is_link_like(s.kind)) {
+            let held: Vec<InlineSpan> = loose(body_chars, atoms, cfg)
+                .into_iter()
+                .filter(|s| (link && !is_link_like(s.kind))
+                    || (links && is_link_like(s.kind))
+                    || (nested && is_prose_wrap(s.kind) && s.outer == (0..body_chars.len())))
+                .map(|s| s.shifted(off))
+                .collect();
+            styled_into(chars, held, in_link || link, cfg, out);
         }
     }
 }
-
-/// Which kinds a span's body is read for in `scan_styled`.
-type Keep = fn(Inline) -> bool;
 
 /// Emphasis, `~~` and `==`: what wraps prose and is read for links.
 fn is_prose_wrap(kind: Inline) -> bool {
@@ -826,10 +819,15 @@ fn code_at(chars: &[char], i: usize) -> Option<InlineSpan> {
     if close <= open_end {
         return None;
     }
+    // Paired padding lets the body begin or end with a literal backtick
+    // without joining the delimiter run.
+    let pad = usize::from(close - open_end > 2
+        && chars[open_end] == ' ' && chars[close - 1] == ' '
+        && (chars[open_end + 1] == '`' || chars[close - 2] == '`'));
     Some(InlineSpan {
         kind: Inline::Code,
         outer: i..close + r,
-        inner: open_end..close,
+        inner: open_end + pad..close - pad,
     })
 }
 
@@ -1991,22 +1989,26 @@ mod tests {
                 let _ = (destination(&s, &line), target_of(&s, &line));
                 prev_end = s.outer.end;
             }
-            // `scan_styled`: a span overlaps another only inside a link's
-            // text (no link) or an emphasis outside a link (a link), the
-            // spans held there in order; the styled cover stays gap-free.
+            // Nested spans stay within the parent body, with disjoint
+            // siblings. The styled cover stays gap-free.
             let styled = scan_styled(&line, &md());
             // The bodies the next span may lie in, outermost first: each
             // with what it may hold, whether it is in a link, and where the
             // last span held in it ended.
-            let mut holders: Vec<(Range<usize>, Keep, bool, usize)> = Vec::new();
+            let mut holders: Vec<(Range<usize>, Inline, bool, usize)> = Vec::new();
             let mut prev_end = 0;
             for s in &styled {
                 while holders.last().is_some_and(|h| !h.0.contains(&s.outer.start)) {
                     holders.pop();
                 }
                 let in_link = match holders.last_mut() {
-                    Some((body, keep, in_link, held_end)) => {
-                        assert!(s.outer.end <= body.end && keep(s.kind), "{line:?}");
+                    Some((body, kind, in_link, held_end)) => {
+                        let supported = if *kind == Inline::Link {
+                            !is_link_like(s.kind)
+                        } else {
+                            (!*in_link && is_link_like(s.kind)) || (is_prose_wrap(s.kind) && s.outer == *body)
+                        };
+                        assert!(s.outer.end <= body.end && supported, "{line:?}");
                         assert!(s.outer.start >= *held_end && s.outer.end > s.outer.start, "{line:?}");
                         *held_end = s.outer.end;
                         *in_link
@@ -2017,16 +2019,10 @@ mod tests {
                         false
                     }
                 };
-                let keep: Option<Keep> = match s.kind {
-                    Inline::Link => Some(|k| !is_link_like(k)),
-                    kind if is_prose_wrap(kind) && !in_link => Some(is_link_like),
-                    _ => None,
-                };
-                if let Some(keep) = keep {
-                    holders.push((s.inner.clone(), keep, in_link || s.kind == Inline::Link, 0));
+                if s.kind == Inline::Link || is_prose_wrap(s.kind) {
+                    holders.push((s.inner.clone(), s.kind, in_link || s.kind == Inline::Link, 0));
                 }
             }
-            assert!(holders.len() <= 2, "{line:?}");
             let _ = span_at(&line, (seed % 24) as usize, &md());
             let theme = Theme::default();
             let base = StyledSpan { range: 0..len, style: Style::fg(theme.text) };

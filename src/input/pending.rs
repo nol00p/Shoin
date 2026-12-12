@@ -32,13 +32,14 @@ pub const MAX_COUNT: usize = 99_999;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Table {
     Normal,
+    Rendered,
     Visual,
 }
 
 impl Table {
     fn name(self) -> &'static str {
         match self {
-            Table::Normal => "normal",
+            Table::Normal | Table::Rendered => "normal",
             Table::Visual => "visual",
         }
     }
@@ -255,7 +256,7 @@ impl Pending {
 
         // 5. The built-in grammar.
         let verb = match table {
-            Table::Normal => bindings::normal(key),
+            Table::Normal | Table::Rendered => bindings::normal_for_line(key, table == Table::Rendered),
             Table::Visual => bindings::visual(key),
         };
         match verb {

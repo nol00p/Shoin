@@ -8,6 +8,7 @@ pub mod edit;
 pub mod fold;
 pub mod history;
 pub mod list;
+pub mod markers;
 pub mod motion;
 pub mod object;
 pub mod pattern;

@@ -151,7 +151,8 @@ impl App {
             self.try_quit(false);
             return;
         }
-        self.feed_pending(key, Table::Normal);
+        let table = if self.operators_see_rendered() { Table::Rendered } else { Table::Normal };
+        self.feed_pending(key, table);
     }
 
     pub(super) fn on_key_visual(&mut self, key: KeyEvent) {
@@ -395,7 +396,7 @@ impl App {
         let idle = self
             .last_insert
             .is_some_and(|t| now.duration_since(t) >= self.coalesce_gap());
-        if boundary || idle {
+        if (boundary || idle) && !self.rendered_change {
             self.buffer.history.split();
         }
         self.last_insert = Some(now);
@@ -434,6 +435,14 @@ impl App {
     /// so `diw` and `dw` share every line of their edit, register and undo
     /// behavior.
     pub(super) fn operate_object(&mut self, op: Operator, obj: char, around: bool, count: usize) {
+        if let Some(bounds) = self.rendered_word_object(obj, around, count) {
+            if let Some((first, last)) = bounds {
+                return self.operate_charwise(op, first, last, true);
+            }
+            if self.buffer.line_len(self.buffer.cursor.line) != 0 {
+                return;
+            }
+        }
         let Some((first, mut last, linewise)) = self.object_bounds(obj, around) else {
             // `ciw` on an empty line types there, as Neovim's, the empty
             // word in the register, and `gUiw` is an undo step that leaves
@@ -509,7 +518,7 @@ impl App {
         use motion::MotionKind::{Exclusive, Inclusive, Linewise};
         let from = self.buffer.cursor;
         let page = self.viewport_height();
-        let res = match (op, m) {
+        let res = self.rendered_operator_target(op, m, count).unwrap_or_else(|| match (op, m) {
             // vim's one irregular verb: on a non-blank, `cw` changes to the
             // END of the word rather than up to the next one, so it does not
             // swallow the space it is about to type over.
@@ -520,7 +529,7 @@ impl App {
                 })
             }
             _ => motion::resolve(&self.buffer, m, count, page, true, self.config.editor.tab_width),
-        };
+        });
         let Some(res) = res else {
             return self.operate_on_nothing(op, m);
         };
@@ -539,7 +548,9 @@ impl App {
         // at the end of the line before instead — and is whole lines if it
         // started in the indent. So `dw` on a line's last word and `db` from
         // a line start both leave the line break alone.
-        if res.kind == Exclusive && end.col == 0 && end.line > start.line {
+        if res.kind == Exclusive && end.line > start.line
+            && (end.col == 0 || (self.operators_see_rendered() && self.seen_col(end.line, 0) == end.col))
+        {
             let line = end.line - 1;
             if start.col <= self.first_non_blank(start.line) {
                 let at = self.linewise_start(start, start);

@@ -51,6 +51,10 @@ fn list_move(key: Key) -> Option<Verb> {
 
 /// Normal mode, first key.
 pub fn normal(key: Key) -> Option<Verb> {
+    normal_for_line(key, false)
+}
+
+pub fn normal_for_line(key: Key, rendered: bool) -> Option<Verb> {
     // Alt matters for these two keys only. Everywhere else the table matches
     // `(code, ctrl)`, so an Alt chord does what the bare key does.
     if let Some(verb) = list_move(key) {
@@ -85,6 +89,10 @@ pub fn normal(key: Key) -> Option<Verb> {
         (KeyCode::Char('A'), false) => Verb::Act(Action::AppendLineEnd),
         (KeyCode::Char('o'), false) => Verb::Act(Action::OpenBelow),
         (KeyCode::Char('O'), false) => Verb::Act(Action::OpenAbove),
+        (KeyCode::Char('s'), false) if rendered => Verb::Act(Action::Operator {
+            op: Operator::Change,
+            target: super::action::Target::Motion(Motion::Right),
+        }),
         (KeyCode::Char('x'), false) => Verb::Act(Action::DeleteChar),
         (KeyCode::Char('X'), false) => Verb::Act(Action::DeleteCharBack),
         (KeyCode::Char('D'), false) => Verb::Act(Action::DeleteToEol),

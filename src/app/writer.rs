@@ -54,27 +54,32 @@ impl App {
         let Some(span) = spans.iter().rfind(|s| s.outer.start <= start && end <= s.outer.end) else {
             return self.wrap_inline(marker, start, end);
         };
-        let has = match span.kind {
+        let has = |kind| match kind {
             Inline::Italic => italic,
             Inline::Bold => !italic,
             _ => true,
         };
+        // Coextensive wrappers contribute both styles to the same word.
+        // Toggle a style at the wrapper that supplies it.
+        let mut target = span;
+        while !has(target.kind) {
+            let Some(parent) = spans.iter().find(|s| s.inner == target.outer) else { break };
+            target = parent;
+        }
+        let span = if has(target.kind) { target } else { span };
         // Whichever part of the span the range covers, the toggle is about
         // the span: it changes the span's own delimiter runs, star or
         // underscore, by the marker's length.
         let n = marker.len();
         let (s, e) = (span.inner.start, span.inner.end);
         let at = start.clamp(s, e);
-        if has {
+        if has(span.kind) {
             // One from `***x***` leaves `**x**`; all of `_x_` leaves `x`.
             self.buffer.delete_chars(e, e + n);
             self.buffer.delete_chars(s - n, s);
             self.buffer.cursor = self.idx_to_cursor(at - n);
         } else {
-            // Lengthen the runs: `**x**` becomes `***x***`. A marker written
-            // INSIDE the span (`**_x_**`) would show literally, since the
-            // renderer styles no span within another; a run of three is the
-            // one bold-and-italic it draws.
+            // Lengthen the existing runs: `**x**` becomes `***x***`.
             let delim = self.buffer.rope.char(span.outer.start).to_string().repeat(n);
             let (at_e, at_s) = (self.idx_to_cursor(e), self.idx_to_cursor(s));
             self.buffer.insert_str(at_e, &delim);
@@ -86,12 +91,9 @@ impl App {
     /// The emphasis spans the renderer styles on the line `[start, end)` sits
     /// on, as char indexes into the rope.
     ///
-    /// The renderer styles the top-level spans of a line, a link's text, and
-    /// the links in emphasis (`inline::scan_styled` then `to_styled`):
-    /// `_word_` inside `**…**` or `==…==` shows its underscores, so it is not
-    /// emphasis here either, while `[_word_](u)` and `**[_word_](u)**` are. `None` where
-    /// it styles nothing (`allows_inline`, with the same `[markdown] tables`
-    /// override as `render::cache::build`) or the range crosses a line.
+    /// Includes the nested wrappers and link labels from `inline::scan_styled`.
+    /// `None` when the range crosses a line or the renderer applies no inline
+    /// styling to the block.
     fn emphasis_spans(&mut self, start: usize, end: usize) -> Option<Vec<EmphasisSpan>> {
         self.refresh_blocks();
         let rope = &self.buffer.rope;
@@ -301,6 +303,8 @@ impl App {
     pub(super) fn enter_insert(&mut self) {
         self.insert_repeat = None;
         self.cc_indent = None;
+        self.kept_pair = None;
+        self.rendered_change = false;
         self.mode = Mode::Insert;
         self.touch_status();
     }
@@ -335,7 +339,7 @@ impl App {
             self.buffer.record_unchanged(c, false);
             return;
         }
-        if c.col >= len {
+        if c.col >= len || self.delete_chars_rendered(count, false) {
             return;
         }
         let end_col = c.col.saturating_add(count).min(len);
@@ -354,6 +358,9 @@ impl App {
         let c = self.buffer.cursor;
         if c.col == 0 {
             self.buffer.record_unchanged(c, false);
+            return;
+        }
+        if self.delete_chars_rendered(count, true) {
             return;
         }
         let start_col = c.col.saturating_sub(count);
@@ -544,6 +551,9 @@ impl App {
         let n = count;
         let tw = self.config.editor.tab_width.max(1);
         let chars: Vec<char> = self.buffer.line_text(cur.line).chars().collect();
+        if self.replace_rendered(&chars, ch, n) {
+            return;
+        }
         let (end, taken) = graphemes_from(&chars, cur.col, n, tw);
         let replace_mode = ch == '\t' && self.replaying;
         if n == 0 || (taken < n && !replace_mode) {
@@ -652,6 +662,9 @@ impl App {
             end += 1;
         }
         end = end.min(self.buffer.rope.len_chars());
+        if self.operate_rendered(op, start, end) {
+            return;
+        }
         if start >= end {
             // An empty range changes nothing, but `c` still starts typing
             // there, as vim's `cT(` next to the `(` does, and every operator
@@ -883,7 +896,7 @@ impl App {
     /// Rewrite an absolute char range by a case operator. Delete + insert so
     /// it is a single history step, and so a mapping that changes length
     /// (`ß` -> `SS`) still lands correctly.
-    fn recase(&mut self, start: usize, end: usize, op: Operator) {
+    pub(super) fn recase(&mut self, start: usize, end: usize, op: Operator) {
         let text = self.buffer.rope.slice(start..end).to_string();
         let mapped = match op {
             Operator::Uppercase => text.to_uppercase(),
@@ -938,7 +951,7 @@ fn vim_recased_len(c: char, mapped: &str) -> usize {
 /// Where `n` characters from `col` on `chars` end, and how many there were
 /// (fewer than `n` at the line's end). A character takes the combining marks
 /// after it, drawn in no cells of their own, as Neovim's grapheme does.
-fn graphemes_from(chars: &[char], col: usize, n: usize, tab: usize) -> (usize, usize) {
+pub(super) fn graphemes_from(chars: &[char], col: usize, n: usize, tab: usize) -> (usize, usize) {
     let mut end = col.min(chars.len());
     let mut taken = 0;
     while taken < n && end < chars.len() {

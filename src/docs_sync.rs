@@ -526,7 +526,10 @@ fn help_lists_the_shipped_bindings() {
 
 fn builtin_bindings() -> BTreeSet<(String, String)> {
     use crate::input::action::Action;
-    use crate::input::bindings::{after_prefix, normal, visual, Verb};
+    use crate::input::bindings::{after_prefix, normal_for_line, visual, Verb};
+
+    // The keys page includes Normal commands specific to rendered lines.
+    let normal = |key| normal_for_line(key, true);
 
     let chars = (' '..='~').map(KeyCode::Char);
     let codes: Vec<_> = chars.chain([
