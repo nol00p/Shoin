@@ -15,10 +15,49 @@
   TeX files page describe it (#78, #206).
 - Math in `.tex` files is drawn as in Markdown: `$…$`, `\(…\)`,
   `$$…$$`, `\[…\]` and the `equation`, `align`, `gather` and
-  `displaymath` environments, with the TeX shown on the cursor's line
-  (the whole block for display math). `\label`, `\tag` and `\nonumber`
-  are not drawn, and `:set conceal` off shows every line raw (#78, #208,
+  `displaymath` environments, with the TeX shown where you edit (the
+  whole block for display math). `\label`, `\tag` and `\nonumber` are
+  not drawn, and `:set conceal` off shows every line raw (#78, #208,
   #209).
+
+**Editing**
+
+- The cursor's line is drawn rendered in Normal mode; its Markdown or
+  TeX source shows in Insert mode, in Visual modes and on a search hit
+  in hidden text. `[layout] reveal = "cursor"` (or `:set reveal`) keeps
+  the old behaviour, with the cursor's line raw in every mode (#217,
+  #218).
+- On a rendered line the cursor rests only on what is drawn: `h`/`l`,
+  `w`/`b`/`e`, `0`/`$` and `f`/`t` skip hidden markers and link
+  addresses, and a file opens on its first drawn character (#218).
+- Operators on a rendered line act on what you see and the markers
+  follow the text: `x` inside **bold** keeps it bold, `dw` and `yw` take
+  a word's `**` with it so `p` pastes it bold, and no stray or hidden
+  markers are left behind. `s` replaces the character under the cursor
+  there (#219).
+- The cursor moves over drawn math, Mermaid diagrams and embeds in
+  Normal mode, row by row; `i`, `a` and `o` show the source at that row
+  and Esc draws it again. `dd`, `yy` and `cc` on a drawn block take the
+  whole block, and character edits there say `drawn block — press i to
+  edit`. Tables are edited as text (#220).
+
+**Display**
+
+- Mermaid pictures fit the pane: as wide as the text column and as tall
+  as the pane, re-fitted when it is resized or split. A text diagram too
+  wide for the pane is drawn cut at the edge with a `…` instead of being
+  refused, and wide characters and emoji are measured as drawn (#213,
+  #215).
+- Errors in the document are drawn in the theme's error colour: every
+  Mermaid status (does not fit, failed, timed out, missing renderer) and
+  failed nested embeds. `not available in .tex files` and `no config
+  file to reload` are error messages (#214, #216).
+
+**Fixes**
+
+- Scrolling up with the mouse wheel no longer gets stuck below a
+  wrapped paragraph, a tall display block, an embed or concealed lines,
+  and wheeling down reaches the last line (#212, #222).
 
 **Performance**
 
@@ -26,6 +65,8 @@
   1.2-million-character line took ~18 ms per frame and now takes
   ~0.2 ms. A 200 KB line with inline markup draws its first frame about
   a quarter faster, with less memory (#210).
+- Search highlights, a selection or focus dimming on a very long line
+  draw only its visible rows (#221).
 
 ## 0.2.6
 
