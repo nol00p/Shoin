@@ -12,6 +12,7 @@ fn feed(app: &mut App, keys: &str) {
         let code = match c {
             '\u{1b}' => KeyCode::Esc,
             '\u{8}' => KeyCode::Backspace,
+            '\n' => KeyCode::Enter,
             c => KeyCode::Char(c),
         };
         app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -369,4 +370,199 @@ fn literal_backtick_at_code_edge_is_still_inside_the_span() {
     assert_eq!(app.buffer.cursor.col, 5);
     feed(&mut app, "u");
     assert_eq!(text(&app), "`ab`");
+}
+
+#[test]
+fn review_code_edges() {
+    let mut app = rendered("``a`b``", 0, 3);
+    feed(&mut app, "yl");
+    assert_eq!(unnamed(&app), "`` ` ``");
+    check(&[("``a`b``", 2, "x", "`` `b ``")]);
+}
+
+#[test]
+fn review_intraword_cut() {
+    check(&[("_ab_ c", 2, "2x", "*a*c")]);
+}
+
+#[test]
+fn review_put_space() {
+    check(&[("**a b**\n**z**", 0, "0ywj0p", "**a b**\n**za** ")]);
+}
+
+#[test]
+fn review_math_digit() {
+    check(&[("2\na $\\alpha$ b", 0, "ylj0llp", "2\na $$\\alpha$$2 b")]);
+}
+
+#[test]
+fn review_backward() {
+    check(&[("one two\n**three**", 0, "j0db", "one \n**three**")]);
+}
+
+#[test]
+fn review_multiline() {
+    check(&[("**bold**", 0, "0cwZ\nQ\x1b", "**Z**\n**Q**")]);
+}
+
+#[test]
+fn review_substitute() {
+    for mode in 0..3 {
+        let mut app = rendered("**x**", 0, 0);
+        match mode {
+            0 => app.config.layout.reveal = "cursor".into(),
+            1 => app.view = true,
+            _ => app.config.layout.conceal = false,
+        }
+        feed(&mut app, "0sZ\x1b");
+        assert_eq!(text(&app), "**x**");
+        assert!(app.flash.is_none());
+    }
+}
+
+fn scaling(mut run: impl FnMut(usize)) {
+    let mut measure = |n| {
+        let start = std::time::Instant::now();
+        run(n);
+        start.elapsed()
+    };
+    measure(100);
+    let small = measure(2000);
+    let large = measure(20000);
+    eprintln!("2000 {small:?}, 20000 {large:?}");
+    assert!(large < small * 40);
+}
+
+#[test]
+#[ignore = "release scaling"]
+fn review_put_scaling() {
+    scaling(|n| {
+        let mut app = rendered(&"_bb_ ".repeat(n), 0, 2);
+        let source = "**a** ".repeat(n);
+        assert!(app.put_rendered(app.buffer.cursor, false, &source, 1));
+        assert_eq!(app.line_markers(0).unwrap().spans.len(), n * 2 + 1);
+    });
+}
+
+#[test]
+#[ignore = "release scaling"]
+fn review_object_scaling() {
+    scaling(|n| {
+        let mut app = rendered(&"**a** ".repeat(n), 0, 2);
+        feed(&mut app, &format!("d{n}aw"));
+        assert_eq!(text(&app), "");
+    });
+}
+
+#[test]
+fn rendered_edits_preserve_visible_styles() {
+    use crate::render::markdown::inline::{self, Inline};
+    let mut seed = 217u32;
+    let mut pick = |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n
+    };
+    let styles = [
+        ("", None), ("_", Some(Inline::Italic)), ("**", Some(Inline::Bold)),
+        ("==", Some(Inline::Highlight)), ("~~", Some(Inline::Strikethrough)),
+        ("`", Some(Inline::Code)),
+    ];
+    for _ in 0..std::env::var("STYLE_N").ok().and_then(|n| n.parse().ok()).unwrap_or(1000) {
+        let mut line = String::new();
+        let mut expected = Vec::new();
+        let mut cols = Vec::new();
+        for word in 0..1 + pick(4) {
+            if word > 0 {
+                cols.push(line.len());
+                expected.push((' ', None));
+                line.push(' ');
+            }
+            let (marker, style) = styles[pick(styles.len())];
+            line.push_str(marker);
+            for _ in 0..1 + pick(4) {
+                let c = b"abc123"[pick(6)] as char;
+                cols.push(line.len());
+                line.push(c);
+                expected.push((c, style));
+            }
+            line.push_str(marker);
+        }
+        let i = pick(cols.len());
+        let mut app = rendered(&line, 0, cols[i]);
+        let end = (i + 1 + pick(4)).min(cols.len());
+        let mut register = expected[i..end].to_vec();
+        let keys = match pick(6) {
+            0 => { expected.drain(i..end); format!("{}x", end - i) }
+            1 if i > 0 => {
+                register = vec![expected.remove(i - 1)];
+                "X".into()
+            }
+            2 => { expected[i].0 = 'Z'; register.truncate(1); "sZ\x1b".into() }
+            3 if expected[i].1.is_some() => {
+                register.truncate(1);
+                feed(&mut app, "yl");
+                let dest = pick(cols.len());
+                app.buffer.cursor = Cursor::new(0, cols[dest]);
+                let after = pick(2);
+                expected.insert(dest + after, expected[i]);
+                ["P", "p"][after].into()
+            }
+            _ => {
+                register.truncate(1);
+                let after = pick(2);
+                expected.insert(i + after, expected[i]);
+                ["ylP", "ylp"][after].into()
+            }
+        };
+        feed(&mut app, &keys);
+        for (src, want) in [(text(&app), expected), (unnamed(&app), register)] {
+            let spans = inline::scan_styled(&src, &app.config.markdown);
+            let got: Vec<_> = src.chars().enumerate().filter_map(|(j, c)| {
+                let span = spans.iter().find(|s| s.outer.contains(&j));
+                if span.is_some_and(|s| !s.inner.contains(&j)) { return None; }
+                Some((c, span.map(|s| s.kind)))
+            }).collect();
+            assert_eq!(got, want, "{line:?} at {i} {keys:?} -> {src:?}");
+        }
+    }
+}
+
+#[test]
+fn tex_math_uses_tex_delimiters_and_digit_rules() {
+    let mut app = rendered("2\na $\\alpha$ b", 0, 0);
+    app.buffer.syntax = crate::text::buffer::Syntax::Tex;
+    feed(&mut app, "ylj0llp");
+    assert_eq!(text(&app), "2\na $\\alpha$2 b");
+    assert_eq!(app.line_markers(1).unwrap().atoms.len(), 1);
+}
+
+#[test]
+fn multiline_put_and_partial_change_reopen_styles_and_undo() {
+    for keys in ["sZ\nQ\x1b", "\"+p"] {
+        let mut app = rendered("**abc**", 0, 3);
+        app.clipboard = Box::new(crate::clipboard::Memory::holding("Z\nQ"));
+        feed(&mut app, keys);
+        let prefix = if keys.starts_with('s') { "a" } else { "ab" };
+        assert_eq!(text(&app), format!("**{prefix}Z**\n**Qc**"));
+        feed(&mut app, "u");
+        assert_eq!(text(&app), "**abc**");
+    }
+}
+
+#[test]
+fn replacing_a_visible_character_rechecks_surviving_markers() {
+    check(&[
+        ("_a_ b", 3, "rZ", "*a*Zb"),
+        ("**ab**", 2, "r ", " **b**"),
+        ("**ab** c", 3, "3rZ", "**aZ**ZZ"),
+        ("**abc**", 3, "r\n", "**a**\n**c**"),
+    ]);
+}
+
+#[test]
+fn padded_code_yanks_merge_with_other_code_fences() {
+    check(&[
+        ("``a`b``\n`xy`", 3, "ylj0p", "``a`b``\n``x`y``"),
+        ("``a`b``", 3, "ylp", "```a``b```"),
+    ]);
 }

@@ -42,6 +42,10 @@ impl Span {
         Span { outer, inner }
     }
 
+    pub fn mapped(&self, f: impl Fn(usize) -> usize) -> Self {
+        Self::new(f(self.outer.start)..f(self.outer.end), f(self.inner.start)..f(self.inner.end))
+    }
+
     fn open(&self) -> Range<usize> {
         self.outer.start..self.inner.start
     }
@@ -97,21 +101,17 @@ impl Marks {
 pub struct Cut {
     /// The char ranges to delete, sorted and disjoint, adjacent ones joined.
     pub delete: Vec<Range<usize>>,
-    /// Delimiters relocated past surviving whitespace, in source coordinates.
-    pub insert: BTreeMap<usize, String>,
+    /// Expected wrappers after deletion and in the balanced register.
+    pub left: Vec<Span>,
+    pub taken: Vec<Span>,
     /// The text the register gets: what is deleted (or would be, for a
     /// yank), its markers balanced.
     pub text: String,
-    /// For a change: the spans whose whole text was replaced but whose
-    /// markers stay, so what is typed takes their style (`cw` on a bold
-    /// word types bold). Their markers, in deleted-line coordinates: the
-    /// opening one ends and the closing one starts where typing goes.
-    pub kept: Vec<(String, String)>,
 }
 
 /// What a charwise operator takes from `range` of a line of `chars` drawn
 /// with `marks` concealed. With `change`, the spans whose text the range
-/// starts in and wholly covers keep their markers (see [`Cut::kept`]).
+/// starts in and wholly covers keep their markers (see [`Cut::left`]).
 pub fn cut(chars: &[char], marks: &Marks, range: Range<usize>, change: bool) -> Cut {
     let spans = &marks.spans[..];
     let n = chars.len();
@@ -140,9 +140,6 @@ pub fn cut(chars: &[char], marks: &Marks, range: Range<usize>, change: bool) -> 
         };
     }
     let mut del = take.clone();
-    let mut kept = Vec::new();
-    // The kept spans, outermost first: the scanner lists an outer span first.
-    let mut keeping: Vec<usize> = Vec::new();
     for (k, s) in spans.iter().enumerate() {
         if !gone[k] {
             continue;
@@ -155,136 +152,79 @@ pub fn cut(chars: &[char], marks: &Marks, range: Range<usize>, change: bool) -> 
                 del[i] = !stays;
             }
         }
-        if stays {
-            keeping.push(k);
+        gone[k] = !stays;
+    }
+    // Carry the actual wrappers along with both halves. A later scan can
+    // then distinguish a damaged delimiter from a literal character.
+    let mut taken = Vec::new();
+    for s in spans {
+        if s.inner.clone().any(|i| take[i]) {
+            take[s.open()].fill(true);
+            take[s.close()].fill(true);
+            taken.push(s.clone());
         }
     }
-    keeping.sort_by_key(|&k| (spans[k].outer.start, std::cmp::Reverse(spans[k].outer.end)));
-    for &k in &keeping {
-        let s = &spans[k];
-        kept.push((text_of(chars, s.open()), text_of(chars, s.close())));
+    let selected: Vec<_> = chars.iter().zip(&take).filter_map(|(&c, &yes)| yes.then_some(c)).collect();
+    remap(&mut taken, take);
+    let text = if taken.iter().any(|s| space_sensitive(&selected, s) && !s.inner.is_empty()
+        && (selected[s.inner.start].is_whitespace() || selected[s.inner.end - 1].is_whitespace()))
+    {
+        let (text, spans, _) = rebuild(&selected, &taken, 0, false, None);
+        taken = spans;
+        text
+    } else {
+        selected.into_iter().collect()
+    };
+    let mut left: Vec<_> = spans.iter().enumerate()
+        .filter(|(k, _)| !gone[*k])
+        .map(|(_, s)| s.clone()).collect();
+    // A replacement may separate the neighbours again. Wait until Esc
+    // before coalescing them, so an unstyled replacement stays unstyled.
+    if !change {
+        merge_neighbours(chars, &mut left, &mut del);
     }
-    merge_neighbours(chars, spans, &gone, &mut del);
-    let insert = repair_edges(chars, spans, &gone, &mut del);
-    Cut {
-        delete: runs(&del),
-        insert,
-        text: balanced_text(chars, spans, &gone, &take, &hidden),
-        kept,
+    remap(&mut left, del.iter().map(|d| !d));
+    Cut { delete: runs(&del), left, taken, text }
+}
+
+/// Translate every boundary through a filter in one pass.
+fn remap(spans: &mut [Span], keep: impl IntoIterator<Item = bool>) {
+    let mut map = vec![0];
+    for yes in keep {
+        map.push(map.last().unwrap() + usize::from(yes));
+    }
+    for s in spans {
+        *s = s.mapped(|i| map[i]);
     }
 }
 
 /// Merge compatible spans whose delimiters border the same deletion run.
-fn merge_neighbours(chars: &[char], spans: &[Span], gone: &[bool], del: &mut [bool]) {
+fn merge_neighbours(chars: &[char], spans: &mut Vec<Span>, del: &mut [bool]) {
     let mut boundaries: BTreeMap<usize, usize> = runs(del).into_iter().map(|r| (r.start, r.end)).collect();
-    let live: Vec<_> = spans.iter().zip(gone).filter(|(_, gone)| !**gone).map(|(s, _)| s).collect();
-    let openings: BTreeMap<_, _> = live.iter().filter(|s| !s.open().is_empty())
-        .map(|&s| (s.outer.start, s)).collect();
-    let mut closing: Vec<_> = live.into_iter().filter(|s| !s.close().is_empty()).collect();
-    // An outer boundary must merge before the nested boundary it uncovers.
-    closing.sort_by_key(|s| std::cmp::Reverse(s.outer.end));
-    for s in closing {
-        let close = s.close();
-        let Some(next) = boundaries.get(&close.end).and_then(|at| openings.get(at)) else { continue };
-        let open = next.open();
-        if chars[close.clone()] == chars[open.clone()] && chars[s.open()] == chars[next.close()] {
+    let openings: BTreeMap<_, _> = spans.iter().enumerate().filter(|(_, s)| !s.open().is_empty())
+        .map(|(i, s)| (s.outer.start, i)).collect();
+    let mut closing: Vec<_> = (0..spans.len()).filter(|&i| !spans[i].close().is_empty()).collect();
+    closing.sort_by_key(|&i| std::cmp::Reverse(spans[i].outer.end));
+    for i in closing {
+        let close = spans[i].close();
+        let Some(&j) = boundaries.get(&close.end).and_then(|at| openings.get(at)) else { continue };
+        let open = spans[j].open();
+        if chars[close.clone()] == chars[open.clone()] && chars[spans[i].open()] == chars[spans[j].close()] {
             del[close.clone()].fill(true);
             del[open.clone()].fill(true);
             boundaries.remove(&close.end);
             boundaries.insert(close.start, open.end);
+            spans[i].inner.end = spans[j].inner.end;
+            spans[i].outer.end = spans[j].outer.end;
+            spans[j] = Span::new(0..0, 0..0);
         }
     }
+    spans.retain(|s| !s.outer.is_empty());
 }
 
 fn space_sensitive(chars: &[char], s: &Span) -> bool {
     matches!(chars.get(s.outer.start), Some('*' | '_' | '~' | '=' | '$'))
         && !s.open().is_empty() && !s.close().is_empty()
-}
-
-/// Return the first and last non-space among the characters being serialized.
-fn tight_edges(chars: &[char], range: Range<usize>, include: impl Fn(usize) -> bool) -> Option<(usize, usize)> {
-    let mut body = range.filter(|&i| include(i) && !chars[i].is_whitespace());
-    let first = body.next()?;
-    Some((first, body.next_back().unwrap_or(first)))
-}
-
-/// Move flanking whitespace outside surviving delimiters. Preserve the source
-/// coordinates of the edits so the cursor and the undo anchor can follow them.
-fn repair_edges(
-    chars: &[char], spans: &[Span], gone: &[bool], del: &mut [bool],
-) -> BTreeMap<usize, String> {
-    let mut openers = BTreeMap::<usize, String>::new();
-    let mut closers = BTreeMap::<usize, String>::new();
-    let mut ordered: Vec<_> = (0..spans.len()).collect();
-    ordered.sort_by_key(|&i| (spans[i].outer.start, std::cmp::Reverse(spans[i].outer.end)));
-    for i in ordered.into_iter().rev() {
-        let s = &spans[i];
-        if gone[i] || !space_sensitive(chars, s) {
-            continue;
-        }
-        let first = s.inner.clone().find(|&j| !del[j]);
-        let last = s.inner.clone().rfind(|&j| !del[j]);
-        let trimmed = tight_edges(chars, s.inner.clone(), |j| !del[j]);
-        if let Some((lo, hi)) = trimmed {
-            if Some(lo) != first && !del[s.outer.start] {
-                openers.entry(lo).or_default().insert_str(0, &text_of(chars, s.open()));
-                del[s.open()].fill(true);
-            }
-            if Some(hi) != last && !del[s.inner.end] {
-                closers.entry(hi + 1).or_default().extend(&chars[s.close()]);
-                del[s.close()].fill(true);
-            }
-        } else {
-            del[s.open()].fill(true);
-            del[s.close()].fill(true);
-        }
-    }
-    for (at, open) in openers {
-        closers.entry(at).or_default().push_str(&open);
-    }
-    closers
-}
-
-/// Serialize selected characters with balanced wrappers, trimming the wrapped
-/// portion to the scanner's rules while keeping its whitespace in the register.
-fn balanced_text(chars: &[char], spans: &[Span], gone: &[bool], take: &[bool], hidden: &[bool]) -> String {
-    let mut parts = Vec::new();
-    for (k, s) in spans.iter().enumerate() {
-        if gone[k] || !s.inner.clone().any(|i| take[i] && !hidden[i]) {
-            continue;
-        }
-        let mut body = s.inner.clone().filter(|&i| take[i]);
-        let Some(first) = body.next() else { continue };
-        let last = body.next_back().unwrap_or(first);
-        let edges = if space_sensitive(chars, s) {
-            tight_edges(chars, first..last + 1, |i| take[i])
-        } else {
-            Some((first, last))
-        };
-        if let Some((first, last)) = edges {
-            parts.push((first, last, s));
-        }
-    }
-    parts.sort_by_key(|(_, _, s)| (s.outer.start, std::cmp::Reverse(s.outer.end)));
-    let mut openers = BTreeMap::<usize, String>::new();
-    let mut closers = BTreeMap::<usize, String>::new();
-    for (first, last, s) in parts {
-        openers.entry(first).or_default().extend(&chars[s.open()]);
-        closers.entry(last).or_default().insert_str(0, &text_of(chars, s.close()));
-    }
-    let mut out = String::new();
-    for (i, &c) in chars.iter().enumerate() {
-        if let Some(open) = openers.remove(&i) {
-            out.push_str(&open);
-        }
-        if take[i] {
-            out.push(c);
-        }
-        if let Some(close) = closers.remove(&i) {
-            out.push_str(&close);
-        }
-    }
-    out
 }
 
 fn text_of(chars: &[char], r: Range<usize>) -> String {
@@ -315,8 +255,10 @@ pub fn visible(marks: &Marks, range: Range<usize>) -> Vec<usize> {
 
 /// Normalize register markup against the enclosing destination styles before
 /// expanding the count. Matching wrappers inside mixed content are redundant.
-pub fn put(chars: &[char], spans: &[Span], at: usize, text: &str, text_spans: &[Span], count: usize) -> (usize, String) {
+pub fn put(chars: &[char], spans: &[Span], at: usize, text: &str, text_spans: &[Span], count: usize) -> (usize, String, Vec<Span>) {
     let source: Vec<char> = text.chars().collect();
+    let candidates: Vec<_> = spans.iter()
+        .filter(|s| s.outer.start <= at && at <= s.outer.end).collect();
     let mut at = at;
     let mut strip = vec![false; source.len()];
     for s in text_spans {
@@ -324,10 +266,13 @@ pub fn put(chars: &[char], spans: &[Span], at: usize, text: &str, text_spans: &[
             continue;
         }
         let whole = s.outer == (0..source.len());
-        let Some(into) = spans.iter().rev().find(|dest| {
+        let Some(into) = candidates.iter().rev().find(|dest| {
             let in_body = dest.inner.start <= at && at <= dest.inner.end;
             let at_edge = whole && (at == dest.outer.start || at == dest.outer.end);
-            (in_body || at_edge) && chars[dest.open()] == source[s.open()] && chars[dest.close()] == source[s.close()]
+            // Padding and width belong to the code fence, not its style.
+            let both_code = chars[dest.outer.start] == '`' && source[s.outer.start] == '`';
+            (in_body || at_edge) && (both_code
+                || (chars[dest.open()] == source[s.open()] && chars[dest.close()] == source[s.close()]))
         }) else { continue };
         at = at.clamp(into.inner.start, into.inner.end);
         strip[s.open()].fill(true);
@@ -349,10 +294,155 @@ pub fn put(chars: &[char], spans: &[Span], at: usize, text: &str, text_spans: &[
             }
         }
     }
+    let mut own: Vec<_> = text_spans.iter().filter(|s| !strip[s.outer.start]).cloned().collect();
+    remap(&mut own, strip.iter().map(|d| !d));
     let body: String = range.filter(|&i| !strip[i]).map(|i| source[i]).collect();
+    let start = open.chars().count();
     open.push_str(&body.repeat(count));
     open.push_str(&close);
-    (at, open)
+    if count > 1 {
+        let width = body.chars().count();
+        let mut repeated = Vec::new();
+        for s in own {
+            if s.outer.start < start {
+                repeated.push(Span::new(s.outer.start..s.outer.end + width * (count - 1),
+                    s.inner.start..s.inner.end + width * (count - 1)));
+            } else {
+                repeated.extend((0..count).map(|k| s.mapped(|i| i + k * width)));
+            }
+        }
+        own = repeated;
+    }
+    (at, open, own)
+}
+
+/// Rebuild a draft whose intended wrappers failed the inline scan. Work in
+/// body columns so moving a delimiter never changes which letter the cursor
+/// follows. Emit paired delimiters separately for each physical line.
+pub fn rebuild(chars: &[char], spans: &[Span], cursor: usize, markdown: bool, parsed: Option<&[Span]>) -> (String, Vec<Span>, usize) {
+    let mut hidden = vec![false; chars.len()];
+    for s in spans {
+        hidden[s.open()].fill(true);
+        hidden[s.close()].fill(true);
+    }
+    let mut body = Vec::new();
+    let mut offsets = vec![0];
+    for (&c, hide) in chars.iter().zip(hidden) {
+        if !hide {
+            body.push(c);
+        }
+        offsets.push(body.len());
+    }
+    // Markdown cannot represent every nesting. If the nested form
+    // failed, close the enclosing style around the inserted spans.
+    let mut intervals: Vec<(Range<usize>, &Span)> = Vec::new();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for s in spans {
+        let start = offsets[s.inner.start];
+        let end = offsets[s.inner.end];
+        if let Some(parsed) = parsed {
+            while stack.last().is_some_and(|&(_, stop)| stop <= start) {
+                stack.pop();
+            }
+            let found = parsed.binary_search_by_key(&s.outer.start, |p| p.outer.start)
+                .is_ok_and(|i| parsed[i] == *s);
+            if let Some((parent, stop)) = stack.last_mut().filter(|_| !found) {
+                intervals[*parent].0.end = start;
+                let outer = intervals[*parent].1;
+                *parent = intervals.len();
+                intervals.push((end..*stop, outer));
+            }
+            stack.push((intervals.len(), end));
+        }
+        intervals.push((start..end, s));
+    }
+    let mut wrappers = Vec::new();
+    for (interval, s) in intervals {
+        let mut start = interval.start;
+        let end = interval.end;
+        while start < end {
+            let stop = (start..end).find(|&i| body[i] == '\n').unwrap_or(end);
+            let mut range = start..stop;
+            if space_sensitive(chars, s) {
+                let Some(lo) = range.clone().find(|&i| !body[i].is_whitespace()) else {
+                    start = stop + 1;
+                    continue;
+                };
+                range = lo..range.rfind(|&i| !body[i].is_whitespace()).unwrap() + 1;
+            }
+            if !range.is_empty() {
+                wrappers.push((range, s));
+            }
+            start = stop + 1;
+        }
+    }
+    wrappers.sort_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
+    // Adjacent copies of the same style need just one fence.
+    wrappers.dedup_by(|(r, s), (prev, p)| {
+        if prev.end == r.start && chars[p.open()] == chars[s.open()] && chars[p.close()] == chars[s.close()]
+            && matches!(chars[p.outer.start], '*' | '_' | '~' | '=' | '`')
+        {
+            prev.end = r.end;
+            true
+        } else {
+            false
+        }
+    });
+    let mut opens = BTreeMap::<usize, Vec<usize>>::new();
+    let mut closes = BTreeMap::<usize, Vec<usize>>::new();
+    let mut pairs = Vec::new();
+    for (r, s) in wrappers {
+        let mut open = text_of(chars, s.open());
+        let mut close = text_of(chars, s.close());
+        if markdown && open.starts_with('`') {
+            let width = open.trim_end().len();
+            let content = &body[r.clone()];
+            let longest = content.split(|&c| c != '`').map(<[char]>::len).max().unwrap_or(0);
+            let fence = "`".repeat(width.max(longest + 1));
+            let pad = if content.first() == Some(&'`') || content.last() == Some(&'`') { " " } else { "" };
+            open = format!("{fence}{pad}");
+            close = format!("{pad}{fence}");
+        }
+        if markdown && open == "$" && body.get(r.end).is_some_and(char::is_ascii_digit) {
+            open = "$$".into();
+            close = open.clone();
+        }
+        if open.starts_with('_') && (r.start.checked_sub(1).is_some_and(|i| body[i].is_alphanumeric())
+            || body.get(r.end).is_some_and(|c| c.is_alphanumeric()))
+        {
+            open = "*".repeat(open.len());
+            close = open.clone();
+        }
+        opens.entry(r.start).or_default().push(pairs.len());
+        closes.entry(r.end).or_default().push(pairs.len());
+        pairs.push((open, close));
+    }
+    let mut out = Vec::new();
+    let mut expected = vec![Span::new(0..0, 0..0); pairs.len()];
+    let mut at = 0;
+    for i in 0..=body.len() {
+        if let Some(indices) = closes.get(&i) {
+            for &j in indices.iter().rev() {
+                expected[j].inner.end = out.len();
+                out.extend(pairs[j].1.chars());
+                expected[j].outer.end = out.len();
+            }
+        }
+        if let Some(indices) = opens.get(&i) {
+            for &j in indices {
+                expected[j].outer.start = out.len();
+                out.extend(pairs[j].0.chars());
+                expected[j].inner.start = out.len();
+            }
+        }
+        if i == offsets[cursor.min(chars.len())] {
+            at = out.len();
+        }
+        if let Some(&c) = body.get(i) {
+            out.push(c);
+        }
+    }
+    (out.into_iter().collect(), expected, at)
 }
 
 #[cfg(test)]
@@ -570,17 +660,17 @@ mod tests {
         let c = cut(&chars, &spans, 4..8, true);
         assert_eq!(c.delete, vec![4..8]);
         assert_eq!(c.text, "**bold**");
-        assert_eq!(c.kept, vec![pair("**", "**")]);
+        assert_eq!(c.left, vec![Span::new(2..6, 4..4)]);
         // `c$` from `a`: the range starts outside the bold, which goes.
         let c = cut(&chars, &spans, 0..12, true);
         assert_eq!(c.delete, vec![0..12]);
-        assert!(c.kept.is_empty());
+        assert!(c.left.is_empty());
         // Nested: both stay, outermost first.
         let line = "**_x_**";
         let spans = marks(spans_of(line, &[("**", "_x_", "**"), ("_", "x", "_")]), Vec::new());
         let c = cut(&line.chars().collect::<Vec<_>>(), &spans, 3..4, true);
         assert_eq!(c.delete, vec![3..4]);
-        assert_eq!(c.kept, vec![pair("**", "**"), pair("_", "_")]);
+        assert_eq!(c.left, vec![Span::new(0..6, 2..4), Span::new(2..4, 3..3)]);
         // A delete over the same range takes the markers.
         let c = cut(&line.chars().collect::<Vec<_>>(), &spans, 3..4, false);
         assert_eq!(c.delete, vec![0..7]);
@@ -621,7 +711,7 @@ mod tests {
 
     fn p(line: &str, marks: &[(&str, &str, &str)], at: usize, text: &str, tmarks: &[(&str, &str, &str)]) -> String {
         let chars: Vec<char> = line.chars().collect();
-        let (at, text) = put(&chars, &spans_of(line, marks), at, text, &spans_of(text, tmarks), 1);
+        let (at, text, _) = put(&chars, &spans_of(line, marks), at, text, &spans_of(text, tmarks), 1);
         let mut out: String = chars[..at].iter().collect();
         out.push_str(&text);
         out.extend(&chars[at..]);

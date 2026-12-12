@@ -151,7 +151,8 @@ impl App {
             self.try_quit(false);
             return;
         }
-        self.feed_pending(key, Table::Normal);
+        let table = if self.operators_see_rendered() { Table::Rendered } else { Table::Normal };
+        self.feed_pending(key, table);
     }
 
     pub(super) fn on_key_visual(&mut self, key: KeyEvent) {
@@ -547,7 +548,9 @@ impl App {
         // at the end of the line before instead — and is whole lines if it
         // started in the indent. So `dw` on a line's last word and `db` from
         // a line start both leave the line break alone.
-        if res.kind == Exclusive && end.col == 0 && end.line > start.line {
+        if res.kind == Exclusive && end.line > start.line
+            && (end.col == 0 || (self.operators_see_rendered() && self.seen_col(end.line, 0) == end.col))
+        {
             let line = end.line - 1;
             if start.col <= self.first_non_blank(start.line) {
                 let at = self.linewise_start(start, start);

@@ -26,9 +26,7 @@ use crate::text::markers::{self, Marks, Span};
 pub(super) struct KeptPair {
     /// Char index where typing goes: the opening markers end here.
     at: usize,
-    /// The opening markers' length before `at`, the closing ones' after.
-    open: usize,
-    close: usize,
+    spans: Vec<Span>,
     empty: ropey::Rope,
 }
 
@@ -165,12 +163,13 @@ impl App {
         let rope_len = self.buffer.rope.len_chars();
         let end = end.min(rope_len);
         let l1 = self.buffer.rope.char_to_line(start);
-        let l2 = self.buffer.rope.char_to_line(end - 1);
+        let l2 = self.buffer.rope.char_to_line(end);
         let mut delete: Vec<Range<usize>> = Vec::new();
-        let mut inserts = Vec::new();
+        let mut left = Vec::new();
+        let mut offset = 0;
         let mut seen: Vec<Range<usize>> = Vec::new();
+        let mut recased = Vec::new();
         let mut text = String::new();
-        let mut kept = Vec::new();
         for line in l1..=l2 {
             let base = self.buffer.rope.line_to_char(line);
             let len = self.buffer.line_len(line);
@@ -183,23 +182,37 @@ impl App {
             if line != l1 {
                 marks.keep.clear();
             }
-            let cut = markers::cut(&chars, &marks, from..to, change && line == l1);
-            delete.extend(cut.delete.iter().map(|r| r.start + base..r.end + base));
-            inserts.extend(cut.insert.into_iter().map(|(at, text)| (base + at, text)));
             // Case changes touch visible text, leaving replacement atoms alone.
             if matches!(op, Operator::Lowercase | Operator::Uppercase | Operator::ToggleCase) {
+                let mut widths = vec![1; len];
+                let mut mapped = String::new();
                 for c in markers::visible(&marks, from..to) {
                     if marks.glyphs.contains_key(&c) { continue; }
+                    mapped.clear();
+                    writer::recase_char(op, chars[c], &mut mapped);
+                    widths[c] = mapped.chars().count();
                     let end = c + 1;
                     match seen.last_mut() {
                         Some(last) if last.end == c + base => last.end = end + base,
                         _ => seen.push(c + base..end + base),
                     }
                 }
+                let mut offsets = vec![0];
+                for width in widths {
+                    offsets.push(offsets.last().unwrap() + width);
+                }
+                let spans = marks.spans.iter().map(|s| s.mapped(|i| offsets[i])).collect();
+                recased.push((line, spans));
+                continue;
             }
-            text.push_str(&cut.text);
-            if line == l1 {
-                kept = cut.kept;
+            let cut = markers::cut(&chars, &marks, from..to, change && line == l1);
+            delete.extend(cut.delete.iter().map(|r| r.start + base..r.end + base));
+            left.extend(cut.left.iter().map(|s| s.mapped(|i| offset + i)));
+            offset += len - cut.delete.iter().map(Range::len).sum::<usize>();
+            if let Some((fixed, _)) = self.checked_edit(&cut.text, cut.taken, 0) {
+                text.push_str(&fixed);
+            } else {
+                text.push_str(&cut.text);
             }
             // The line break, when the range runs past it.
             let break_end = end.min(self.buffer.rope.line_to_char(line + 1));
@@ -232,35 +245,15 @@ impl App {
                 for r in delete.iter().rev() {
                     self.buffer.delete_chars(r.start, r.end);
                 }
-                let mut ahead = 0;
-                let mut ranges = delete.iter().peekable();
-                let mut removed = 0;
-                let mapped = inserts.into_iter().map(|(col, markers)| {
-                    while ranges.peek().is_some_and(|r| r.end <= col) {
-                        removed += ranges.next().unwrap().len();
-                    }
-                    let within = ranges.peek().map_or(0, |r| col.saturating_sub(r.start));
-                    if col <= start {
-                        ahead += markers.chars().count();
-                    }
-                    (col - removed - within, markers)
-                }).collect::<Vec<_>>();
-                for (col, markers) in mapped.into_iter().rev() {
-                    let at = self.idx_to_cursor(col);
-                    self.buffer.insert_str(at, &markers);
-                }
                 self.store_register(text, false, true);
-                let at = start - before + ahead;
+                let at = start - before;
                 self.buffer.cursor = self.idx_to_cursor(at);
                 if change {
                     self.enter_insert();
                     self.rendered_change = true;
-                    if !kept.is_empty() {
-                        let open = kept.iter().map(|(o, _)| o.chars().count()).sum();
-                        let close = kept.iter().map(|(_, c)| c.chars().count()).sum();
-                        self.kept_pair = Some(KeptPair { at, open, close, empty: self.buffer.rope.clone() });
-                    }
+                    self.kept_pair = Some(KeptPair { at, spans: left, empty: self.buffer.rope.clone() });
                 } else {
+                    self.finish_edit(l1, l1, left);
                     self.settle_on_seen();
                 }
             }
@@ -273,6 +266,9 @@ impl App {
                 // `SS`) leaves the ranges before it where they were.
                 for r in seen.iter().rev() {
                     self.recase(r.start, r.end, op);
+                }
+                for (line, spans) in recased {
+                    self.finish_edit(line, line, spans);
                 }
                 self.buffer.cursor = lo;
                 self.settle_on_seen();
@@ -376,11 +372,11 @@ impl App {
         let line = self.buffer.cursor.line;
         let mut view = self.project_operator(line, line);
         let mut selected: Option<Range<usize>> = None;
-        let len = view.buffer.line_len(0);
+        let chars: Vec<_> = view.buffer.line_text(0).chars().collect();
+        let len = chars.len();
         if view.buffer.cursor.col < len {
             for _ in 0..count {
-                let lists = Lists::new(&view.buffer, &[], self.config.editor.tab_width);
-                let Some(range) = object::resolve(&view.buffer, &lists, obj, around) else { break };
+                let Some(range) = object::word_at(&chars, view.buffer.cursor.col, around, obj == 'W') else { break };
                 let start = selected.as_ref().map_or(range.start, |previous| previous.start);
                 selected = Some(start..range.end);
                 if range.end >= len {
@@ -419,115 +415,198 @@ impl App {
         self.operate_rendered(Operator::Delete, a, b)
     }
 
-    /// Place a put at a visible boundary. Each copy is normalized before
-    /// repeating, while the code fence accounts for the complete new body.
-    pub(super) fn put_rendered(&mut self, cur: Cursor, after: bool, text: &str, count: usize) -> Option<(usize, String)> {
-        if !self.operators_see_rendered() {
+    /// A counted replacement can cross hidden closing and opening markers.
+    /// Replace the graphemes, retaining the intervening source verbatim.
+    pub(super) fn replace_rendered(&mut self, chars: &[char], ch: char, count: usize) -> bool {
+        if count == 0 || !self.operators_see_rendered() {
+            return false;
+        }
+        let cur = self.buffer.cursor;
+        let Some(marks) = self.line_markers(cur.line) else { return false };
+        if marks.spans.is_empty() {
+            return false;
+        }
+        let cols = markers::visible(&marks, cur.col..chars.len());
+        let tw = self.config.editor.tab_width.max(1);
+        let mut replacements = vec![None; chars.len()];
+        let mut next = 0;
+        let mut last = cur.col;
+        let mut atoms = marks.atoms.iter().peekable();
+        for index in 0..count {
+            let Some(&col) = cols.get(next) else { return true };
+            while atoms.peek().is_some_and(|a| a.end <= col) {
+                atoms.next();
+            }
+            let end = match atoms.peek() {
+                Some(a) if a.contains(&col) => a.end,
+                _ => writer::graphemes_from(chars, col, 1, tw).0,
+            };
+            let replacement = match ch {
+                '\n' if index > 0 => String::new(),
+                '\t' if self.config.editor.expand_tab => {
+                    let width = if index == 0 {
+                        let cells = motion::goal_start_cells(&self.buffer, cur, tw);
+                        tw - cells % tw
+                    } else { tw };
+                    " ".repeat(width)
+                }
+                _ => ch.to_string(),
+            };
+            replacements[col] = Some((end, replacement));
+            last = col;
+            next += 1;
+            while cols.get(next).is_some_and(|&c| c < end) {
+                next += 1;
+            }
+        }
+        let mut map = vec![0; chars.len() + 1];
+        let mut draft = Vec::new();
+        let mut skip = 0;
+        for (i, &c) in chars.iter().enumerate() {
+            if let Some((end, text)) = &replacements[i] {
+                draft.extend(text.chars());
+                skip = *end;
+            } else if i >= skip {
+                draft.push(c);
+            }
+            map[i + 1] = draft.len();
+        }
+        let end = replacements[last].as_ref().unwrap().0;
+        let base = self.buffer.rope.line_to_char(cur.line);
+        if self.buffer.delete_chars(base + cur.col, base + end).is_some() {
+            let source: String = draft[cur.col..map[end]].iter().collect();
+            self.buffer.insert_str(cur, &source);
+            self.buffer.cursor = if ch == '\n' {
+                Cursor::new(cur.line + 1, 0)
+            } else {
+                Cursor::new(cur.line, map[end] - 1)
+            };
+            let spans = marks.spans.iter().map(|s| s.mapped(|i| map[i])).collect();
+            self.finish_edit(cur.line, cur.line + usize::from(ch == '\n'), spans);
+            self.settle_on_seen();
+        }
+        true
+    }
+
+    fn scan_edit(&self, source: &str) -> Vec<Span> {
+        let mut spans = Vec::new();
+        let mut base = 0;
+        let mut entering = TexCont::None;
+        for line in source.split('\n') {
+            let scanned = if self.buffer.syntax == Syntax::Tex {
+                let found = crate::render::tex::math_spans(line, entering);
+                entering = crate::render::tex::next_cont(line, entering);
+                found
+            } else {
+                inline::scan_styled(line, &self.config.markdown)
+            };
+            spans.extend(scanned.into_iter().map(|s| Span::new(s.outer, s.inner).mapped(|i| base + i)));
+            base += line.chars().count() + 1;
+        }
+        spans
+    }
+
+    /// Check the complete draft, including unchanged neighbours. Matching
+    /// only delimiter counts misses closers that bind to a different opener.
+    fn checked_edit(&self, source: &str, mut expected: Vec<Span>, cursor: usize) -> Option<(String, usize)> {
+        expected.sort_by_key(|s| (s.outer.start, std::cmp::Reverse(s.outer.end)));
+        let scanned = self.scan_edit(source);
+        if expected.is_empty() || scanned == expected {
             return None;
         }
-        let mut marks = self.line_markers(cur.line)?;
+        let chars: Vec<_> = source.chars().collect();
+        let markdown = self.buffer.syntax != Syntax::Tex;
+        for parsed in [None, Some(scanned.as_slice())] {
+            let (fixed, intended, at) = markers::rebuild(&chars, &expected, cursor, markdown, parsed);
+            if self.scan_edit(&fixed) == intended {
+                return Some((fixed, at));
+            }
+        }
+        None
+    }
+
+    fn finish_edit(&mut self, line: usize, last: usize, expected: Vec<Span>) {
+        let base = self.buffer.rope.line_to_char(line);
+        let end = self.buffer.rope.line_to_char(last) + self.buffer.line_len(last);
+        if expected.iter().any(|s| s.outer.end > end - base) {
+            // A protected range prevented part of the edit.
+            return;
+        }
+        let old = self.buffer.rope.slice(base..end).to_string();
+        let cursor = self.buffer.char_index(self.buffer.cursor).saturating_sub(base);
+        let Some((new, at)) = self.checked_edit(&old, expected, cursor) else { return };
+        // Limit the history entry to the changed part.
+        let prefix = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
+        let suffix = old.chars().rev().zip(new.chars().rev()).take_while(|(a, b)| a == b).count()
+            .min((end - base).min(new.chars().count()) - prefix);
+        let insert: String = new.chars().skip(prefix).take(new.chars().count() - prefix - suffix).collect();
+        let range = base + prefix..end - suffix;
+        if self.buffer.is_editable(&range) {
+            self.buffer.delete_chars(range.start, range.end);
+            let start = self.idx_to_cursor(range.start);
+            self.buffer.insert_exact(start, &insert);
+            self.buffer.cursor = self.idx_to_cursor(base + at);
+        }
+    }
+
+    /// Expand enclosing spans and shift later ones, leaving atoms outside.
+    fn inserted(spans: &mut Vec<Span>, col: usize, n: usize, own: Vec<Span>) {
+        for s in spans.iter_mut() {
+            if s.outer.start >= col {
+                *s = s.mapped(|i| i + n);
+            } else if s.inner.start <= col && col <= s.inner.end {
+                s.inner.end += n;
+                s.outer.end += n;
+            }
+        }
+        spans.extend(own.into_iter().map(|s| s.mapped(|i| i + col)));
+    }
+
+    pub(super) fn put_rendered(&mut self, cur: Cursor, after: bool, text: &str, count: usize) -> bool {
+        if !self.operators_see_rendered() {
+            return false;
+        }
+        let Some(marks) = self.line_markers(cur.line) else { return false };
         let chars: Vec<char> = self.buffer.line_text(cur.line).chars().collect();
-        let col = if let Some(atom) = marks.atoms.iter().find(|r| r.contains(&cur.col)) {
-            let outer = if let Some(i) = marks.spans.iter().position(|s| s.inner == *atom) {
-                // A put by an atom always stays outside its wrapper, even
-                // when the register uses the same math delimiters.
-                marks.spans.remove(i).outer
-            } else {
-                atom.clone()
-            };
+        let atom = marks.atoms.iter().find(|r| r.contains(&cur.col));
+        let col = if let Some(atom) = atom {
+            let outer = marks.spans.iter().find(|s| s.inner == *atom).map_or(atom, |s| &s.outer);
             if after { outer.end } else { outer.start }
         } else {
             cur.col.saturating_add(usize::from(after)).min(chars.len())
         };
-        if text.contains('\n') {
-            return Some((col, text.repeat(count)));
-        }
-        let own: Vec<Span> = inline::scan_styled(text, &self.config.markdown)
-            .into_iter()
-            .map(|s| Span::new(s.outer, s.inner))
-            .collect();
-        let (col, text) = markers::put(&chars, &marks.spans, col, text, &own, count);
-        if let Some(code) = marks.spans.iter().find(|s| {
-            s.inner.start <= col && col <= s.inner.end && chars[s.outer.start] == '`'
-        }) {
-            let before = &chars[code.inner.start..col];
-            let after = &chars[col..code.inner.end];
-            let body: String = before.iter().copied().chain(text.chars()).chain(after.iter().copied()).collect();
-            let opening_len = code.inner.start - code.outer.start;
-            let width = chars[code.outer.start..code.inner.start].iter().take_while(|&&c| c == '`').count();
-            let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-            let pad = body.starts_with('`') || body.ends_with('`');
-            if longest >= width || pad != (opening_len > width) {
-                let fence = "`".repeat(width.max(longest + 1));
-                let gap = if pad { " " } else { "" };
-                let base = self.buffer.rope.line_to_char(cur.line);
-                self.buffer.delete_chars(base + code.inner.end, base + code.outer.end);
-                self.buffer.insert_str(Cursor::new(cur.line, code.inner.end), &format!("{gap}{fence}"));
-                self.buffer.delete_chars(base + code.outer.start, base + code.inner.start);
-                self.buffer.insert_str(Cursor::new(cur.line, code.outer.start), &format!("{fence}{gap}"));
-                return Some((col - opening_len + fence.len() + gap.len(), text));
-            }
-        }
-        Some((col, text))
-    }
-
-    /// After a put on a rendered line: the cursor on a seen column.
-    pub(super) fn settle_put(&mut self) {
-        if self.operators_see_rendered() {
+        let mut spans = marks.spans;
+        let dest = if atom.is_some() { &[][..] } else { &spans };
+        let own = self.scan_edit(text);
+        let (col, text, own) = markers::put(&chars, dest, col, text, &own, count);
+        let at = Cursor::new(cur.line, col);
+        if self.buffer.insert_str(at, &text) {
+            let n = text.chars().count();
+            let lines = text.matches('\n').count();
+            self.buffer.cursor = if lines > 0 { at } else { Cursor::new(cur.line, col + n.saturating_sub(1)) };
+            Self::inserted(&mut spans, col, n, own);
+            self.finish_edit(cur.line, cur.line + lines, spans);
             self.settle_on_seen();
         }
+        true
     }
 
-    /// Esc after a change that kept markers (`cw` on a bold word): with
-    /// nothing typed, they go, so no empty pair is left.
+    /// A change can expose a delimiter even if it started outside a style.
+    /// Finalize once the insert session has supplied its entire replacement.
     pub(super) fn drop_unused_markers(&mut self) {
         let Some(kept) = self.kept_pair.take() else { return };
-        let a = kept.at - kept.open;
-        let old_end = kept.at + kept.close;
         let suffix_len = kept.empty.len_chars() - kept.at;
-        let Some(body_end) = self.buffer.rope.len_chars().checked_sub(suffix_len) else { return };
-        // The text between the retained delimiters is the replacement.
-        // Confirm both anchors before rewriting either side.
-        if body_end < kept.at
+        let Some(end) = self.buffer.rope.len_chars().checked_sub(suffix_len) else { return };
+        if end < kept.at
             || self.buffer.rope.slice(..kept.at) != kept.empty.slice(..kept.at)
-            || self.buffer.rope.slice(body_end..) != kept.empty.slice(kept.at..)
+            || self.buffer.rope.slice(end..) != kept.empty.slice(kept.at..)
         {
             return;
         }
-        if body_end == kept.at {
-            if self.buffer.delete_chars(a, old_end).is_some() {
-                self.buffer.cursor = self.idx_to_cursor(a);
-            }
-            return;
-        }
-        if !matches!(kept.empty.char(a), '*' | '_' | '~' | '=' | '$') {
-            return;
-        }
-        let body = self.buffer.rope.slice(kept.at..body_end).to_string();
-        let trimmed = body.trim();
-        if trimmed.len() == body.len() {
-            return;
-        }
-        let leading = body.len() - body.trim_start().len();
-        let replacement = if trimmed.is_empty() {
-            body
-        } else {
-            let open = kept.empty.slice(a..kept.at);
-            let close = kept.empty.slice(kept.at..old_end);
-            let trailing = &body[leading + trimmed.len()..];
-            format!("{}{open}{trimmed}{close}{trailing}", &body[..leading])
-        };
-        let end = body_end + kept.close;
-        let cursor = self.buffer.char_index(self.buffer.cursor);
-        if self.buffer.delete_chars(a, end).is_some() {
-            let at = self.idx_to_cursor(a);
-            self.buffer.insert_str(at, &replacement);
-            let len = replacement.chars().count();
-            self.buffer.cursor = self.idx_to_cursor(if cursor >= end {
-                cursor - (end - a) + len
-            } else {
-                cursor.min(a + len)
-            });
-        }
+        let line = kept.empty.char_to_line(kept.at);
+        let col = kept.at - kept.empty.line_to_char(line);
+        let mut spans = kept.spans;
+        Self::inserted(&mut spans, col, end - kept.at, Vec::new());
+        self.finish_edit(line, self.buffer.rope.char_to_line(end), spans);
     }
 }

@@ -551,6 +551,9 @@ impl App {
         let n = count;
         let tw = self.config.editor.tab_width.max(1);
         let chars: Vec<char> = self.buffer.line_text(cur.line).chars().collect();
+        if self.replace_rendered(&chars, ch, n) {
+            return;
+        }
         let (end, taken) = graphemes_from(&chars, cur.col, n, tw);
         let replace_mode = ch == '\t' && self.replaying;
         if n == 0 || (taken < n && !replace_mode) {
@@ -948,7 +951,7 @@ fn vim_recased_len(c: char, mapped: &str) -> usize {
 /// Where `n` characters from `col` on `chars` end, and how many there were
 /// (fewer than `n` at the line's end). A character takes the combining marks
 /// after it, drawn in no cells of their own, as Neovim's grapheme does.
-fn graphemes_from(chars: &[char], col: usize, n: usize, tab: usize) -> (usize, usize) {
+pub(super) fn graphemes_from(chars: &[char], col: usize, n: usize, tab: usize) -> (usize, usize) {
     let mut end = col.min(chars.len());
     let mut taken = 0;
     while taken < n && end < chars.len() {
