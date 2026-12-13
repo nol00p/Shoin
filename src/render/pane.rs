@@ -38,7 +38,16 @@ pub type PaneId = usize;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScrollTop {
     pub row: usize,
-    pub eof: bool,
+    pub eof: Option<EofScroll>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EofScroll {
+    pub doc: u64,
+    pub revision: u64,
+    pub rows: usize,
+    pub measure: u16,
+    pub height: u16,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,7 +61,7 @@ impl Scroll {
     }
 
     pub fn set(&self, row: usize) {
-        self.top.set(ScrollTop { row, eof: false });
+        self.top.set(ScrollTop { row, eof: None });
     }
 }
 

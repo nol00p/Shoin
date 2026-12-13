@@ -17,6 +17,12 @@ impl App {
         self.layout.pane(self.focus_pane)
     }
 
+    pub(super) fn restore_margin(&self, id: PaneId) {
+        if let Some(pane) = self.layout.pane(id) {
+            pane.scroll.set(pane.scroll.get());
+        }
+    }
+
     /// The focused pane's scroll position — a hint the renderer refines.
     #[cfg(test)]
     pub fn scroll_hint(&self) -> usize {

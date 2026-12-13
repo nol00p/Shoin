@@ -21,7 +21,7 @@ use crate::input::mode::{Mode, Prompt, PromptKind};
 use crate::render::align::{self, TextAlign};
 use crate::render::cache::RenderCache;
 use crate::render::markdown::block::BlockKind;
-use crate::render::pane::ScrollTop;
+use crate::render::pane::{EofScroll, ScrollTop};
 use crate::render::splash;
 use crate::render::focus::FocusRegion;
 use crate::render::layout::{
@@ -331,8 +331,7 @@ fn render_pane(
     } else {
         kept_drawn_row(&cache, cursor, app.reading_top(pane.id)).unwrap_or(cursor_row)
     };
-    let scroll = pane_top(app, &cache, &lay, doc.buffer.last_line(),
-        shown_row, ScrollTop { row: anchored_top(app, &cache, pane), ..pane.scroll.top.get() });
+    let scroll = pane_top(app, &cache, &lay, doc, shown_row, anchored_top(app, &cache, pane));
     let top = scroll.row;
     // Persist the computed top, not just the value this frame drew: without
     // this, `scroll_offset`'s "stay put unless the cursor leaves the padded
@@ -1629,7 +1628,7 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(ScrollTop, 
         return None;
     }
     let cursor_row = shown_cursor_row(app, &cache, cursor);
-    let top = pane_top(app, &cache, &lay, app.buffer.last_line(),
+    let top = pane_top(app, &cache, &lay, app,
         cursor_row, focused_scroll(app)).row;
     let window = Window::of(app, &cache, &lay);
     if delta > 0 && (top >= window.last_top || last_reachable(app, &cache, app.buffer.last_line()) < window.height) {
@@ -1697,7 +1696,7 @@ pub fn view_showing_cursor(app: &App, area: Rect, top: ScrollTop) -> Option<Scro
     cache.sync(app, lay.measure);
 
     let cursor_row = shown_cursor_row(app, &cache, app.buffer.cursor);
-    Some(pane_top(app, &cache, &lay, app.buffer.last_line(), cursor_row, top))
+    Some(pane_top(app, &cache, &lay, app, cursor_row, top))
 }
 
 /// The row the focused pane shows the cursor on, in the rows the last sync
@@ -1720,21 +1719,33 @@ fn focused_scroll(app: &App) -> ScrollTop {
 
 fn focused_top(app: &App, cache: &RenderCache, lay: &Layout) -> usize {
     let row = shown_cursor_row(app, cache, app.buffer.cursor);
-    pane_top(app, cache, lay, app.buffer.last_line(), row, focused_scroll(app)).row
+    pane_top(app, cache, lay, app, row, focused_scroll(app)).row
 }
 
-/// Keep an explicit scroll into the top margin at EOF. A motion back
-/// above the last line restores the usual margin immediately.
-fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, last_line: usize, row: usize, previous: ScrollTop) -> ScrollTop {
+fn scroll_context(doc: &crate::app::BufferState, cache: &RenderCache, lay: &Layout) -> EofScroll {
+    EofScroll {
+        doc: doc.id,
+        revision: doc.buffer.revision,
+        rows: cache.total_rows(),
+        measure: lay.measure,
+        height: lay.height,
+    }
+}
+
+/// Only the unchanged top of an explicit scroll may borrow the margin.
+fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, doc: &crate::app::BufferState, row: usize, previous: ScrollTop) -> ScrollTop {
+    let last_line = doc.buffer.last_line();
     let top = scroll_offset(row, scroll_end(app, last_line, cache), lay, &app.config.layout,
         app.config.editor.scroll_off, previous.row, app.view);
-    if previous.eof && !app.view && !app.config.layout.typewriter && top < previous.row {
+    if !app.view && !app.config.layout.typewriter && top < previous.row
+        && previous.eof == Some(scroll_context(doc, cache, lay))
+    {
         let end = scroll_limit(app, cache, last_line, usize::from(lay.height));
         if previous.row <= end && end <= row {
             return previous;
         }
     }
-    ScrollTop { row: top, eof: false }
+    ScrollTop { row: top, eof: None }
 }
 
 fn last_reachable(app: &App, cache: &RenderCache, last_line: usize) -> usize {
@@ -1768,12 +1779,13 @@ struct Window {
     pad: usize,
     /// The last row the view can start at.
     last_top: usize,
+    context: EofScroll,
     total: usize,
 }
 
 impl Window {
     fn scroll(&self, row: usize) -> ScrollTop {
-        ScrollTop { row, eof: row + self.pad > self.last_top }
+        ScrollTop { row, eof: (row + self.pad > self.last_top).then_some(self.context) }
     }
 
     fn of(app: &App, cache: &RenderCache, lay: &Layout) -> Window {
@@ -1781,7 +1793,7 @@ impl Window {
         let height = (lay.height as usize).max(1);
         let pad = (app.config.editor.scroll_off as usize).min(height.saturating_sub(1) / 2);
         let last_top = scroll_limit(app, cache, app.buffer.last_line(), height);
-        Window { height, pad, last_top, total }
+        Window { height, pad, last_top, total, context: scroll_context(app, cache, lay) }
     }
 }
 
@@ -2045,29 +2057,31 @@ fn source_col(cache: &RenderCache, line: usize, display_col: usize, tab: usize) 
 /// into them as it was: an embed whose diagrams arrived keeps about the
 /// same part of it on top. A top set since (a scroll command) stands as
 /// it is.
-fn anchored_top(app: &App, cache: &RenderCache, pane: &crate::render::pane::Pane) -> usize {
-    let row = pane.scroll.get();
+fn anchored_top(app: &App, cache: &RenderCache, pane: &crate::render::pane::Pane) -> ScrollTop {
+    let previous = pane.scroll.top.get();
+    let row = previous.row;
     let anchors = app.scroll_anchors.borrow();
     let Some(ScrollAnchor { at, span: was, .. }) = anchors.get(&pane.id).filter(|a| a.row == row && a.doc == pane.doc) else {
-        return row;
+        return previous;
     };
     let line = at.line;
     if cache.entry(line).is_none() {
-        return row; // the text under it is gone
+        return ScrollTop { row, eof: None }; // the text under it is gone
     }
     let span = cache.line_span(line);
     // Its line starts on the same row and takes as many as it did: the
     // row is that place still, with nothing to look up.
     if span == *was {
-        return row;
+        return previous;
     }
-    if span.is_empty() {
-        return cache.line_rows(line).0;
-    }
-    if at.col.is_none() && !was.is_empty() {
-        return span.start + (at.within * span.len() / was.len()).min(span.len() - 1);
-    }
-    kept_row(cache, at).unwrap_or(row)
+    let row = if span.is_empty() {
+        cache.line_rows(line).0
+    } else if at.col.is_none() && !was.is_empty() {
+        span.start + (at.within * span.len() / was.len()).min(span.len() - 1)
+    } else {
+        kept_row(cache, at).unwrap_or(row)
+    };
+    ScrollTop { row, eof: None }
 }
 
 /// Where a pane's view started in the last frame drawn of it

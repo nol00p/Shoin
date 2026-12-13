@@ -570,23 +570,79 @@ fn eof_insert_row_beyond_a_full_pane() {
     assert_eq!(rows(&app), (10, 10));
 }
 
-#[test]
-fn eof_scroll_survives_resize_and_split() {
-    let mut app = app_sized(&lines("line", 50), W, 15);
+fn at_eof(prefix: &str) -> App {
+    let mut app = app_sized(&format!("{prefix}{}", lines("line", 50)), W, 2 * H);
     draw(&mut app);
-    for _ in 0..17 {
-        wheel(&mut app, false);
+    for _ in 0..60 {
+        ctrl_e(&mut app);
     }
-    app.term_size = (W, 2 * H);
+    assert_eq!(rows(&app).0, rows(&app).1);
+    app
+}
+
+#[test]
+fn eof_after_horizontal_motion() {
+    let mut app = at_eof("");
+    feed(&mut app, "l");
     draw(&mut app);
-    assert_eq!(rows(&app), (49, 49));
-    let original = app.focus_pane;
-    feed(&mut app, ":split\r");
+    assert_eq!(rows(&app), (46, 49));
+}
+
+#[test]
+fn eof_after_search() {
+    let mut app = at_eof("");
+    feed(&mut app, "/49\r");
     draw(&mut app);
-    assert_ne!(original, app.focus_pane);
-    assert_eq!(rows(&app), (49, 49));
-    feed(&mut app, "k");
+    assert_eq!(app.buffer.cursor.col, 5);
+    assert_eq!(rows(&app), (46, 49));
+}
+
+#[test]
+fn eof_after_delete() {
+    let mut app = at_eof("");
+    for _ in 0..2 {
+        app.absorb(CtEvent::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)));
+        draw(&mut app);
+    }
+    assert_eq!(rows(&app), (47, 49));
+    feed(&mut app, "dd");
     draw(&mut app);
     assert_eq!(rows(&app), (45, 48));
-    assert_eq!(app.layout.pane(original).unwrap().scroll.get(), 49);
+}
+
+#[test]
+fn eof_after_fold() {
+    let mut app = at_eof("# One\na\nb\n\n# Two\n");
+    let before = rows(&app).1;
+    let doc = &mut app.docs[0];
+    let fold = crate::text::fold::candidates(&doc.buffer, &doc.blocks.kinds, 4, 0)[0];
+    doc.folds.entry(app.focus_pane).or_default().close(fold, &doc.buffer);
+    draw(&mut app);
+    let (top, cursor) = rows(&app);
+    assert!(cursor < before);
+    assert_eq!(top + 3, cursor);
+}
+
+#[test]
+fn eof_after_rewrap() {
+    let mut app = at_eof(&(paragraph("word", 4) + "\n\n"));
+    let before = rows(&app).1;
+    app.absorb(CtEvent::Resize(W / 2, 2 * H));
+    draw(&mut app);
+    let (top, cursor) = rows(&app);
+    assert!(cursor > before);
+    assert_eq!(top + 3, cursor);
+}
+
+#[test]
+fn eof_after_split_buffer_close() {
+    let mut app = at_eof("");
+    let original = app.focus_pane;
+    let mut other = app_sized(&lines("next", 50), W, H);
+    feed(&mut other, "G");
+    app.docs.push(other.docs.pop().unwrap());
+    app.split_pane(false);
+    app.close_buffer(true);
+    draw(&mut app);
+    assert_eq!(app.layout.pane(original).unwrap().scroll.get(), rows(&app).0);
 }
