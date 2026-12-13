@@ -1738,7 +1738,7 @@ fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, doc: &crate::app::Buff
     let last_line = doc.buffer.last_line();
     let top = scroll_offset(row, scroll_end(app, last_line, cache), lay, &app.config.layout,
         app.config.editor.scroll_off, previous.row, app.view);
-    if !app.view && !app.config.layout.typewriter && top < previous.row
+    if !app.view && !app.config.layout.typewriter && top <= previous.row
         && previous.eof == Some(scroll_context(doc, cache, lay, line))
     {
         // Insert can reach a trailing empty line. Merely entering it

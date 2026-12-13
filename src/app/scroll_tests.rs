@@ -675,3 +675,35 @@ fn eof_after_split_buffer_close() {
     draw(&mut app);
     assert_eq!(app.layout.pane(original).unwrap().scroll.get(), rows(&app).0);
 }
+
+#[test]
+fn eof_context_wrapped_motion() {
+    let mut app = app_sized(&format!("{}{}", lines("line", 49), "word ".repeat(65).trim_end()), W, 15);
+    draw(&mut app);
+    assert_eq!(window(&app), (10, 3));
+    for _ in 0..60 {
+        ctrl_e(&mut app);
+    }
+    assert_eq!(rows(&app).0, 49);
+    feed(&mut app, "$");
+    draw(&mut app);
+    assert_eq!(rows(&app), (49, 53));
+    feed(&mut app, "0");
+    draw(&mut app);
+    assert_eq!(rows(&app), (49, 49));
+}
+
+#[test]
+fn eof_context_fold_round_trip() {
+    let mut app = at_eof("- item\n  continuation\n\n");
+    let before = rows(&app).1;
+    feed(&mut app, "zR");
+    draw(&mut app);
+    assert_eq!(rows(&app), (before, before));
+    feed(&mut app, "zM");
+    assert!(!app.folds().is_empty());
+    feed(&mut app, "zR");
+    assert!(app.folds().is_empty());
+    draw(&mut app);
+    assert_eq!(rows(&app), (before - 3, before));
+}

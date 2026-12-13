@@ -23,6 +23,17 @@ impl App {
     /// of the selection and end it; the others act at the cursor and keep it,
     /// as vim's do.
     pub(super) fn fold(&mut self, cmd: FoldCmd) {
+        // Two commands can change the folds and put them back before
+        // the next frame. A command that changes nothing keeps the EOF view.
+        let before = self.focused_pane().and_then(|p| p.scroll.top.get().eof)
+            .map(|_| self.folds().closed().to_vec());
+        self.apply_fold(cmd);
+        if before.is_some_and(|closed| closed != self.folds().closed()) {
+            self.restore_margin(self.focus_pane);
+        }
+    }
+
+    fn apply_fold(&mut self, cmd: FoldCmd) {
         // What can fold is read off the line kinds, which lag an edit until
         // the next frame: bring them up to date first.
         self.refresh_blocks();
@@ -288,9 +299,10 @@ impl App {
         let line = self.buffer.cursor.line;
         let insert = self.mode == Mode::Insert;
         let (folds, _) = self.folds_mut();
-        folds.reveal(line);
-        if insert {
-            folds.open_at(line);
+        let revealed = folds.reveal(line);
+        let opened = insert && folds.open_at(line);
+        if revealed || opened {
+            self.restore_margin(self.focus_pane);
         }
     }
 
