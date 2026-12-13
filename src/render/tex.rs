@@ -140,6 +140,16 @@ pub fn scan(line: &str, cont: TexCont) -> (Scanned, TexCont) {
     (out, next)
 }
 
+/// Control words in source order, including inside math, in byte offsets.
+/// Used by `gf` so comments and verbatim follow the highlighting rules.
+pub fn commands(line: &str, entering: TexCont) -> Vec<Range<usize>> {
+    let mut commands = Vec::new();
+    let mut scanner = Scanner::new(line, None);
+    scanner.commands = Some(&mut commands);
+    scanner.run(entering);
+    commands
+}
+
 /// The math spans of one TeX line, for concealment: each `$…$`, `\(…\)`,
 /// and a display opener in the middle of a line (`see \[x\] here`,
 /// `a $$x$$ b`), as [`Inline::Latex`] spans. The outer range includes the
@@ -262,11 +272,12 @@ struct Scanner<'a, 'o> {
     b: &'a [u8],
     out: Option<&'o mut Scanned>,
     spans: Option<&'o mut Vec<InlineSpan>>,
+    commands: Option<&'o mut Vec<Range<usize>>>,
 }
 
 impl<'a, 'o> Scanner<'a, 'o> {
     fn new(line: &'a str, out: Option<&'o mut Scanned>) -> Self {
-        Scanner { s: line, b: line.as_bytes(), out, spans: None }
+        Scanner { s: line, b: line.as_bytes(), out, spans: None, commands: None }
     }
 
     fn emit(&mut self, range: Range<usize>, class: Class) {
@@ -285,6 +296,16 @@ impl<'a, 'o> Scanner<'a, 'o> {
         if let Some(out) = self.out.as_deref_mut() {
             out.bold.push(range);
         }
+    }
+
+    fn command_end(&mut self, start: usize) -> usize {
+        let end = self.name_end(start + 1);
+        if let Some(commands) = &mut self.commands {
+            if end > start + 1 {
+                commands.push(start..end);
+            }
+        }
+        end
     }
 
     /// The letters (and `@`) of a command name starting at `i`: where it ends.
@@ -415,7 +436,7 @@ impl<'a, 'o> Scanner<'a, 'o> {
                     i = n;
                 }
                 b'\\' => {
-                    let name_end = self.name_end(i + 1);
+                    let name_end = self.command_end(i);
                     if name_end == i + 1 {
                         // A control symbol, or a lone `\` at the end of the line.
                         let sym = self.b.get(i + 1).copied();
@@ -615,7 +636,7 @@ impl<'a, 'o> Scanner<'a, 'o> {
                             return self.closed_math(from, skip, i, i + 2, closer);
                         }
                         (_, Some(c)) if c.is_ascii_alphabetic() || c == b'@' => {
-                            let name_end = self.name_end(i + 1);
+                            let name_end = self.command_end(i);
                             // A `\verb` is skipped whole: no `%` or closer
                             // inside it counts.
                             i = if &self.b[i + 1..name_end] == b"verb" { self.verb_end(name_end).0 } else { name_end };

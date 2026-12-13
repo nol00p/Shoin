@@ -1,4 +1,59 @@
 use super::*;
+use crate::render::markdown::block::Open;
+use crate::render::tex::{self, TexCont};
+use crate::text::buffer::Syntax;
+
+/// Find a literal braced file name and the suffixes to try, in order.
+/// The highlighter already skips comments, escaped backslashes and verbatim.
+fn tex_file_at(line: &str, entering: TexCont, col: usize) -> Option<(&str, &'static [&'static str])> {
+    let cursor = line.char_indices().nth(col)?.0;
+    let bytes = line.as_bytes();
+    for range in tex::commands(line, entering) {
+        if range.start > cursor {
+            break;
+        }
+        let name = &line[range.clone()];
+        let suffixes: &'static [&str] = match name {
+            r"\input" | r"\include" => &["", ".tex"],
+            r"\includegraphics" => &["", ".pdf", ".png", ".jpg", ".jpeg", ".eps"],
+            _ => continue,
+        };
+        let mut i = range.end;
+        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        if name == r"\includegraphics" && bytes.get(i) == Some(&b'[') {
+            // A bracket in a braced option value does not end the options.
+            let mut depth = 0usize;
+            while let Some(&c) = bytes.get(i) {
+                i += 1;
+                match c {
+                    b'\\' => i += 1,
+                    b'{' => depth += 1,
+                    b'}' => depth = depth.saturating_sub(1),
+                    b']' if depth == 0 => break,
+                    b'%' => return None,
+                    _ => {}
+                }
+            }
+            while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+                i += 1;
+            }
+        }
+        if bytes.get(i) != Some(&b'{') {
+            continue;
+        }
+        let start = i + 1;
+        i = start;
+        while bytes.get(i).is_some_and(|c| !matches!(c, b'{' | b'}' | b'%')) {
+            i += 1;
+        }
+        if bytes.get(i) == Some(&b'}') && start < i && cursor <= i {
+            return Some((&line[start..i], suffixes));
+        }
+    }
+    None
+}
 
 impl App {
     // ---------------------------------------------------------- links
@@ -43,6 +98,9 @@ impl App {
 
     /// `gf` — open what the cursor is on.
     pub(super) fn follow_link(&mut self) {
+        if self.buffer.syntax == Syntax::Tex {
+            return self.follow_tex_file();
+        }
         match self.link_dest() {
             None => self.notify("no link under the cursor", FlashKind::Error),
             // Deliberately not "silently do the other thing". `gx` is one key
@@ -75,6 +133,29 @@ impl App {
                 }
             }
         }
+    }
+
+    fn follow_tex_file(&mut self) {
+        let cur = self.buffer.cursor;
+        let entering = match self.blocks.carry.get(cur.line).map(|c| &c.open) {
+            Some(Open::Tex(cont)) => *cont,
+            _ => TexCont::None,
+        };
+        let line = self.buffer.line_text(cur.line);
+        let Some((name, suffixes)) = tex_file_at(&line, entering, cur.col) else {
+            self.refuse_in_tex("gf");
+            return;
+        };
+        let path = self.file_dir().join(name);
+        for suffix in suffixes {
+            let mut candidate = path.clone();
+            candidate.as_mut_os_string().push(suffix);
+            if candidate.is_file() {
+                self.open_file(candidate);
+                return;
+            }
+        }
+        self.notify(format!("no {}", self.shown(&path)), FlashKind::Error);
     }
 
     /// Open `path`, writing an empty file first if it is a note that does not

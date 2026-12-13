@@ -288,7 +288,6 @@ impl Action {
             Action::AlignTable => "table",
             Action::SetHeading(_) | Action::ClearHeading => "heading",
             Action::ListItemMove { .. } | Action::ListShift { .. } | Action::FixList => "list",
-            Action::FollowLink => "gf",
             _ => return None,
         })
     }
