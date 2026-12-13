@@ -630,7 +630,7 @@ Backspace Ctrl-h :: delete the last character. Cancel on an empty line except in
 Tab Shift-Tab :: next · previous completion in the command line. Before Tab, Shift-Tab starts with the last match
 
 ## Links
-gf :: follow the link under the cursor: [[note]], ![[note]], or the path in [text](note.md). A #Heading or #^block lands on it. A note that doesn't exist yet is created empty, so a link can come before its note; a name several notes answer to opens the finder
+gf :: follow the link under the cursor: [[note]], ![[note]], or the path in [text](note.md). A #Heading or #^block lands on it. A note that doesn't exist yet is created empty, so a link can come before its note; a name several notes answer to opens the finder. In .tex, follow \\input, \\include or \\includegraphics to an existing file beside the current file or by absolute path
 gx :: hand it to the desktop instead — a URL, a picture, a PDF. Never creates anything
 Ctrl-^ Ctrl-6 :: back to the previous buffer — the way back out of a gf
 ";
@@ -884,7 +884,7 @@ Ctrl-w > < + - :: wider · narrower · taller · shorter; takes a count
 Ctrl-w = :: equal sizes again
 
 ## TeX files
-.tex :: TeX source, highlighted: commands, environments, comments, math and verbatim. No Markdown preview; the Markdown verbs (gb, g1, the list keys, gf, :export) say they are not available. Vim editing is unchanged. ` and ' do not auto-pair
+.tex :: TeX source, highlighted: commands, environments, comments, math and verbatim. No Markdown preview; the Markdown verbs (gb, g1, the list keys, :export) say they are not available. Vim editing is unchanged. ` and ' do not auto-pair
 
 ## Reloading config
 :reload :e! :: re-read the config

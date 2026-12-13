@@ -36,6 +36,19 @@ take.
 - With `editor.auto_pair` on, brackets and `"` pair as usual, but `` ` ``
   and `'` do not: TeX quotes are ``` ``like this'' ```.
 
+## Following a file
+
+Press `gf` anywhere on `\input{chapters/one}`, `\include{two.tex}` or
+`\includegraphics[width=4cm]{plot}`, including the options and braces.
+`Ctrl-6` or `Ctrl-^` takes you back.
+
+Shoin looks beside the current file unless the path is absolute. It tries
+the name as written first. For `\input` and `\include` it then adds `.tex`.
+For `\includegraphics` it tries `.pdf`, `.png`, `.jpg`, `.jpeg` and `.eps` in
+order. It opens the first file it finds as text. A binary image that isn't
+valid UTF-8 gives an error. A missing file gives an error too. Nothing is
+created.
+
 ## What is not available
 
 The Markdown verbs would write Markdown into TeX source, so they refuse and
@@ -43,7 +56,6 @@ say `not available in .tex files`, leaving the text as it was:
 
 - the writing verbs (`gb`, `gi`, `gh`, `gk`, `gl`, `gt`, `ga`, `g0` to `g6`),
 - the list verbs (`Alt-j`, `Alt-k`, `:fixlist`); Tab inserts a tab,
-- `gf`, which follows and creates Markdown notes,
 - `:export` and `shoin --export`, which read Markdown. Use
   `pandoc paper.tex -o paper.pdf` instead.
 
@@ -89,6 +101,8 @@ is when piped. `shoin -R paper.tex` shows it drawn everywhere.
 
 ## Details
 
+- `gf` reads a command and its braced path on one line. It ignores comments
+  and verbatim text.
 - The extension decides, in any case (`paper.tex`, `Paper.TEX`), when the
   file is opened, saved under a new name or renamed in the tree. `.sty`,
   `.cls` and `.bib` files stay plain text. Listing `.tex` in

@@ -11069,3 +11069,112 @@ fn an_edit_that_changes_nothing_is_an_undo_step_as_neovim() {
     ]);
     assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
+
+mod tex_gf {
+    use super::*;
+
+    fn paper(body: &str) -> (PathBuf, App) {
+        let (d, mut app) = vault("", &[
+            ("paper.tex", body), ("sub/one.tex", "one"), ("two.tex", "two"),
+            ("plot.png", "png"), ("plot.pdf", "pdf"), ("two", "exact"),
+        ]);
+        assert!(app.open_file(d.join("paper.tex")));
+        app.refresh_blocks();
+        (d, app)
+    }
+
+    #[test]
+    fn follows_the_command_under_the_cursor_and_returns() {
+        let (_, mut app) = paper(r"é \input{sub/one} \include{two.tex} \input{two}");
+        for (needle, file) in [
+            (r"\input", "one.tex"), ("sub/one", "one.tex"), ("}", "one.tex"),
+            ("include", "two.tex"), ("{two.tex", "two.tex"), ("two}", "two"),
+        ] {
+            cursor_on(&mut app, 0, needle);
+            let col = app.buffer.cursor.col;
+            feed(&mut app, "gf");
+            assert_eq!(shown(&app), file, "{needle}: {}", flash_text(&app));
+            ctrl(&mut app, '6');
+            assert_eq!(shown(&app), "paper.tex");
+            assert_eq!(app.buffer.cursor.col, col);
+        }
+    }
+
+    #[test]
+    fn graphics_options_and_extension_order() {
+        let (_, mut app) = paper(r"\includegraphics[width=.5\textwidth]{plot} \includegraphics{plot.png}");
+        for (needle, file) in [("width", "plot.pdf"), ("plot}", "plot.pdf"), ("png", "plot.png")] {
+            cursor_on(&mut app, 0, needle);
+            feed(&mut app, "gf");
+            assert_eq!(shown(&app), file);
+            ctrl(&mut app, '6');
+        }
+    }
+
+    #[test]
+    fn missing_target_is_an_error_and_creates_nothing() {
+        let (d, mut app) = paper(r"\input{missing}");
+        let before = std::fs::read_dir(&d).unwrap().count();
+        feed(&mut app, "gf");
+        assert_eq!(shown(&app), "paper.tex");
+        assert!(flash_text(&app).contains("missing"));
+        assert!(matches!(app.flash.unwrap().kind, FlashKind::Error));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), before);
+        assert!(!d.join("missing.tex").exists());
+    }
+
+    #[test]
+    fn binary_graphic_is_refused_without_trying_a_later_extension() {
+        let (d, mut app) = paper(r"\includegraphics{plot}");
+        std::fs::write(d.join("plot.pdf"), b"%PDF-\xff").unwrap();
+        feed(&mut app, "gf");
+        assert_eq!(shown(&app), "paper.tex");
+        assert!(flash_text(&app).contains("plot.pdf"));
+        assert!(matches!(app.flash.unwrap().kind, FlashKind::Error));
+    }
+
+    #[test]
+    fn absolute_path_with_a_dotted_stem() {
+        let (d, mut app) = paper("");
+        std::fs::write(d.join("v1.2.tex"), "chapter").unwrap();
+        let body = format!(r"\include{{{}}}", d.join("v1.2").display());
+        std::fs::write(d.join("index.tex"), body).unwrap();
+        assert!(app.open_file(d.join("index.tex")));
+        feed(&mut app, "gf");
+        assert_eq!(shown(&app), "v1.2.tex");
+    }
+
+    #[test]
+    fn refuses_comments_verbatim_and_plain_text() {
+        let (_, mut app) = paper("% \\input{two}\n\\verb|\\input{two}|\n\\begin{verbatim}\n\\input{two}\n\\end{verbatim}\n[[two]]");
+        for line in [0, 1, 3, 5] {
+            cursor_on(&mut app, line, "two");
+            app.flash = None;
+            feed(&mut app, "gf");
+            assert_eq!(shown(&app), "paper.tex");
+            assert_eq!(flash_text(&app), "gf: not available in .tex files");
+        }
+    }
+
+    #[test]
+    fn txt_keeps_link_behavior_and_ignores_tex_commands() {
+        let (d, mut app) = vault("", &[("plain.txt", r"\input{two} [two](two.tex)"), ("two.tex", "two")]);
+        assert!(app.open_file(d.join("plain.txt")));
+        feed(&mut app, "gf");
+        assert_eq!(flash_text(&app), "no link under the cursor");
+        cursor_on(&mut app, 0, "two.tex");
+        feed(&mut app, "gf");
+        assert_eq!(shown(&app), "two.tex");
+    }
+
+    #[test]
+    fn math_skips_inline_verbatim_but_follows_input() {
+        let (_, mut app) = paper(r"$\verb|\input{two}| + \input{sub/one}$");
+        cursor_on(&mut app, 0, "two");
+        feed(&mut app, "gf");
+        assert_eq!(flash_text(&app), "gf: not available in .tex files");
+        cursor_on(&mut app, 0, "sub");
+        feed(&mut app, "gf");
+        assert_eq!(shown(&app), "one.tex");
+    }
+}
