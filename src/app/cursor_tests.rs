@@ -390,7 +390,7 @@ fn an_operator_that_does_nothing_keeps_the_goal_as_neovim() {
 fn a_scroll_that_carries_the_cursor_keeps_the_goal_as_neovim() {
     let mut out = Vec::new();
     for (keys, want) in [("$\u{5}", (1, 0)), ("$\u{5}j", (2, 9)), ("$\u{19}j", (1, 0))] {
-        let mut app = fresh(SHORT_MID, 4);
+        let mut app = fresh(&SHORT_MID.repeat(12), 4);
         app.config.editor.scroll_off = 0;
         let mut t = Terminal::new(TestBackend::new(80, 30)).unwrap();
         t.draw(|f| crate::render::frame::render(f, &app)).unwrap();

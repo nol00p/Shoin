@@ -17,7 +17,14 @@ impl App {
         self.layout.pane(self.focus_pane)
     }
 
+    pub(super) fn restore_margin(&self, id: PaneId) {
+        if let Some(pane) = self.layout.pane(id) {
+            pane.scroll.set(pane.scroll.get());
+        }
+    }
+
     /// The focused pane's scroll position — a hint the renderer refines.
+    #[cfg(test)]
     pub fn scroll_hint(&self) -> usize {
         self.focused_pane().map(|p| p.scroll.get()).unwrap_or(0)
     }
@@ -56,11 +63,11 @@ impl App {
     /// document, side by side (or stacked, for a horizontal split).
     pub(super) fn split_pane(&mut self, vertical: bool) {
         let doc = self.current();
-        let scroll = self.focused_pane().map(|p| p.scroll.get()).unwrap_or(0);
+        let scroll = self.focused_pane().map(|p| p.scroll.clone()).unwrap_or_default();
         let cursor = self.buffer.cursor;
         let id = self.next_pane_id;
         self.next_pane_id += 1;
-        if self.layout.split(self.focus_pane, vertical, Pane { id, doc, scroll: std::cell::Cell::new(scroll), weight: crate::render::pane::EVEN, cursor }) {
+        if self.layout.split(self.focus_pane, vertical, Pane { id, doc, scroll, weight: crate::render::pane::EVEN, cursor }) {
             self.copy_folds(self.focus_pane, id);
             if let Some(top) = self.reading_top(self.focus_pane) {
                 self.reading.insert(id, top);

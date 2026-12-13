@@ -130,7 +130,7 @@ pub struct BufferState {
 
     /// Never shared with another document, and never reused, so a buffer
     /// revision can say which document it counts (see `DotMark`).
-    id: u64,
+    pub(crate) id: u64,
 
     /// Per-line block classification, parallel to the buffer. Rebuilt when the
     /// buffer revision changes; `block::invalidate_from` makes that
@@ -1401,6 +1401,9 @@ impl App {
                 self.needs_redraw = true;
             }
             CtEvent::Resize(w, h) => {
+                for id in self.layout.ids() {
+                    self.restore_margin(id);
+                }
                 self.term_size = (w, h);
                 self.needs_redraw = true;
             }
@@ -1497,6 +1500,13 @@ impl App {
         }
         self.keep_cursor_out_of_folds();
         self.settle_search_landing();
+        // Several inputs can arrive before a frame. Leaving the line
+        // ends the exception even if the next key comes straight back.
+        if self.focused_pane().and_then(|p| p.scroll.top.get().eof)
+            .is_some_and(|e| e.line != self.buffer.cursor.line)
+        {
+            self.restore_margin(self.focus_pane);
+        }
         // `active_set` reads the block kinds, which an edit has just left
         // behind the text. Brought up to date here (a no-op at an unchanged
         // revision) rather than only before the next frame.
@@ -1675,7 +1685,7 @@ impl App {
             top = frame::view_showing_cursor(self, area, top).unwrap_or(top);
         }
         if let Some(pane) = self.focused_pane() {
-            pane.scroll.set(top);
+            pane.scroll.top.set(top);
         }
         // The top is set in the rows the next frame draws: the place the
         // last frame's top was kept by must not move it back.

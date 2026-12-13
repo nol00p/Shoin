@@ -27,6 +27,7 @@ impl App {
         }
         let cursor = self.docs[i].buffer.cursor;
         if let Some(pane) = self.layout.pane_mut(self.focus_pane) {
+            self.scroll_anchors.get_mut().remove(&self.focus_pane);
             pane.doc = i;
             pane.scroll.set(0);
             self.reading.remove(&self.focus_pane);
@@ -103,12 +104,16 @@ impl App {
         }
         // Panes on the documents after it now show other indices.
         self.reading.clear();
+        self.scroll_anchors.get_mut().clear();
         // Every pane showing a document after the removed one shifts down; the
         // ones that were showing the removed document fall back to its
         // neighbour, which is what `min` does here.
         for id in self.layout.ids() {
             if let Some(pane) = self.layout.pane_mut(id) {
-                if pane.doc > gone {
+                if pane.doc == gone {
+                    pane.scroll.set(0);
+                    pane.cursor = self.docs[gone.min(self.docs.len() - 1)].buffer.cursor;
+                } else if pane.doc > gone {
                     pane.doc -= 1;
                 }
                 pane.doc = pane.doc.min(self.docs.len() - 1);
