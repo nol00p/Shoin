@@ -94,7 +94,7 @@ selection in Visual. Each edit is one undo step.
 | `gl` | wrap as a `[link](url)`, cursor in the URL |
 | `g1` `g2` `g3` `g4` `g5` `g6` / `g0` | set the heading level / strip it |
 | `gp` | start the next paragraph in Insert |
-| `gf` | follow the link under the cursor — see [Notes](../notes.md) |
+| `gf` | follow a [note or link](../notes.md) or a [TeX file command](../tex.md#following-a-file) |
 | `gx` | open the link with the desktop |
 
 ## Lists
