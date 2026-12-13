@@ -583,7 +583,36 @@ fn at_eof(prefix: &str) -> App {
 #[test]
 fn eof_after_horizontal_motion() {
     let mut app = at_eof("");
-    feed(&mut app, "l");
+    for keys in ["l", "h", "w", "b", "e", "$", "0", "^", "f4", "t9", "i", "\x1b", "v", "\x1b", "yy", "j", "G"] {
+        feed(&mut app, keys);
+        draw(&mut app);
+        assert_eq!(rows(&app), (49, 49), "{keys:?}");
+    }
+}
+
+#[test]
+fn eof_after_leaving_and_returning_before_a_frame() {
+    let mut app = at_eof("");
+    feed(&mut app, "kj");
+    draw(&mut app);
+    assert_eq!(rows(&app), (46, 49));
+}
+
+#[test]
+fn eof_after_typing_and_undo() {
+    let mut app = at_eof("");
+    feed(&mut app, "ix");
+    draw(&mut app);
+    assert_eq!(rows(&app), (46, 49));
+    feed(&mut app, &"x".repeat(165));
+    draw(&mut app);
+    assert!(rows(&app).1 > 49);
+    feed(&mut app, "\x1b");
+    for _ in 0..5 {
+        ctrl_e(&mut app);
+    }
+    assert_eq!(rows(&app).0, 49);
+    feed(&mut app, "u");
     draw(&mut app);
     assert_eq!(rows(&app), (46, 49));
 }
@@ -594,7 +623,7 @@ fn eof_after_search() {
     feed(&mut app, "/49\r");
     draw(&mut app);
     assert_eq!(app.buffer.cursor.col, 5);
-    assert_eq!(rows(&app), (46, 49));
+    assert_eq!(rows(&app), (49, 49));
 }
 
 #[test]

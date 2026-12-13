@@ -14,7 +14,6 @@ impl App {
     /// prevent. A one-line field takes the first line only, since a newline
     /// there would be Enter.
     pub(super) fn on_paste(&mut self, text: String) {
-        self.restore_margin(self.focus_pane);
         // A paste is not typing a count can repeat.
         self.insert_repeat = None;
         let text = crate::clipboard::normalize(&text);

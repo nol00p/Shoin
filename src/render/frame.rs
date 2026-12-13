@@ -331,7 +331,7 @@ fn render_pane(
     } else {
         kept_drawn_row(&cache, cursor, app.reading_top(pane.id)).unwrap_or(cursor_row)
     };
-    let scroll = pane_top(app, &cache, &lay, doc, shown_row, anchored_top(app, &cache, pane));
+    let scroll = pane_top(app, &cache, &lay, doc, cursor.line, shown_row, anchored_top(app, &cache, pane));
     let top = scroll.row;
     // Persist the computed top, not just the value this frame drew: without
     // this, `scroll_offset`'s "stay put unless the cursor leaves the padded
@@ -1629,7 +1629,7 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(ScrollTop, 
     }
     let cursor_row = shown_cursor_row(app, &cache, cursor);
     let top = pane_top(app, &cache, &lay, app,
-        cursor_row, focused_scroll(app)).row;
+        cursor.line, cursor_row, focused_scroll(app)).row;
     let window = Window::of(app, &cache, &lay);
     if delta > 0 && (top >= window.last_top || last_reachable(app, &cache, app.buffer.last_line()) < window.height) {
         return None;
@@ -1643,7 +1643,7 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(ScrollTop, 
     {
         at.entering_embed = Some((top, cursor.line));
     }
-    Some((window.scroll(new_top), cursor, kept, at))
+    Some((window.scroll(new_top, cursor), cursor, kept, at))
 }
 
 /// The view [`scrolled_view`] asked for, in the rows as they are now: its
@@ -1678,10 +1678,10 @@ pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(ScrollTop, C
             && previous_top < source_top && source_top < top
             && !crate::render::conceal::ActiveSet::compute(&app.mode, &carried, app.anchor).contains(line)
         {
-            return Some((window.scroll(source_top), cursor, kept));
+            return Some((window.scroll(source_top, cursor), cursor, kept));
         }
     }
-    Some((window.scroll(top), carried, kept))
+    Some((window.scroll(top, carried), carried, kept))
 }
 
 /// The top the next frame draws with the cursor where it is, from a view
@@ -1696,7 +1696,7 @@ pub fn view_showing_cursor(app: &App, area: Rect, top: ScrollTop) -> Option<Scro
     cache.sync(app, lay.measure);
 
     let cursor_row = shown_cursor_row(app, &cache, app.buffer.cursor);
-    Some(pane_top(app, &cache, &lay, app, cursor_row, top))
+    Some(pane_top(app, &cache, &lay, app, app.buffer.cursor.line, cursor_row, top))
 }
 
 /// The row the focused pane shows the cursor on, in the rows the last sync
@@ -1719,11 +1719,12 @@ fn focused_scroll(app: &App) -> ScrollTop {
 
 fn focused_top(app: &App, cache: &RenderCache, lay: &Layout) -> usize {
     let row = shown_cursor_row(app, cache, app.buffer.cursor);
-    pane_top(app, cache, lay, app, row, focused_scroll(app)).row
+    pane_top(app, cache, lay, app, app.buffer.cursor.line, row, focused_scroll(app)).row
 }
 
-fn scroll_context(doc: &crate::app::BufferState, cache: &RenderCache, lay: &Layout) -> EofScroll {
+fn scroll_context(doc: &crate::app::BufferState, cache: &RenderCache, lay: &Layout, line: usize) -> EofScroll {
     EofScroll {
+        line,
         doc: doc.id,
         revision: doc.buffer.revision,
         rows: cache.total_rows(),
@@ -1733,15 +1734,16 @@ fn scroll_context(doc: &crate::app::BufferState, cache: &RenderCache, lay: &Layo
 }
 
 /// Only the unchanged top of an explicit scroll may borrow the margin.
-fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, doc: &crate::app::BufferState, row: usize, previous: ScrollTop) -> ScrollTop {
+fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, doc: &crate::app::BufferState, line: usize, row: usize, previous: ScrollTop) -> ScrollTop {
     let last_line = doc.buffer.last_line();
     let top = scroll_offset(row, scroll_end(app, last_line, cache), lay, &app.config.layout,
         app.config.editor.scroll_off, previous.row, app.view);
     if !app.view && !app.config.layout.typewriter && top < previous.row
-        && previous.eof == Some(scroll_context(doc, cache, lay))
+        && previous.eof == Some(scroll_context(doc, cache, lay, line))
     {
-        let end = scroll_limit(app, cache, last_line, usize::from(lay.height));
-        if previous.row <= end && end <= row {
+        // Insert can reach a trailing empty line. Merely entering it
+        // does not move the cursor or the text the scroll put on top.
+        if previous.row <= row {
             return previous;
         }
     }
@@ -1784,8 +1786,8 @@ struct Window {
 }
 
 impl Window {
-    fn scroll(&self, row: usize) -> ScrollTop {
-        ScrollTop { row, eof: (row + self.pad > self.last_top).then_some(self.context) }
+    fn scroll(&self, row: usize, cursor: Cursor) -> ScrollTop {
+        ScrollTop { row, eof: (row + self.pad > self.last_top).then_some(EofScroll { line: cursor.line, ..self.context }) }
     }
 
     fn of(app: &App, cache: &RenderCache, lay: &Layout) -> Window {
@@ -1793,7 +1795,7 @@ impl Window {
         let height = (lay.height as usize).max(1);
         let pad = (app.config.editor.scroll_off as usize).min(height.saturating_sub(1) / 2);
         let last_top = scroll_limit(app, cache, app.buffer.last_line(), height);
-        Window { height, pad, last_top, total, context: scroll_context(app, cache, lay) }
+        Window { height, pad, last_top, total, context: scroll_context(app, cache, lay, app.buffer.cursor.line) }
     }
 }
 

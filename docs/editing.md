@@ -232,7 +232,8 @@ middle or the bottom of the pane. The cursor stays where it is.
   far its section reaches.
 - In a file longer than the pane, `Ctrl-e` and the wheel can bring the
   last line to the top. The cursor follows it there even with `scroll_off`
-  set. A wrapped last line starts at its first row if it fits. A drawn
+  set. Moving along that line or searching within it keeps it on top.
+  A wrapped last line starts at its first row if it fits. A drawn
   block scrolls to its last row.
 - `zt` and `zb` keep `scroll_off` lines between the cursor's line and the
   edge, as vim's do. A wrapped line is placed whole. In typewriter and

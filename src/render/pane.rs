@@ -43,6 +43,7 @@ pub struct ScrollTop {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EofScroll {
+    pub line: usize,
     pub doc: u64,
     pub revision: u64,
     pub rows: usize,

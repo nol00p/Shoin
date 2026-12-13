@@ -32,16 +32,6 @@ impl App {
         if !self.config.input.mouse || self.mode == Mode::SubstituteConfirm {
             return;
         }
-        // Hit testing needs the top that was actually displayed.
-        let pane = self.focus_pane;
-        self.handle_mouse(m);
-        if matches!(m.kind, MouseEventKind::Down(_) | MouseEventKind::Drag(_) | MouseEventKind::Up(_)) {
-            self.restore_margin(pane);
-            self.restore_margin(self.focus_pane);
-        }
-    }
-
-    fn handle_mouse(&mut self, m: MouseEvent) {
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 // A press ends whatever the previous one started, wherever it

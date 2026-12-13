@@ -382,8 +382,6 @@ pub struct App {
     /// selection is dealt with by `on_key` itself, after the key; only when
     /// no key is under way (a mouse click) does `sync_after_input` end it.
     in_key: bool,
-    /// Set by scroll_view even when another step at EOF cannot move.
-    key_scrolled: bool,
     /// The document and its revision when the in-flight command began, to
     /// tell if it edited.
     dot_rev: DotMark,
@@ -1060,7 +1058,6 @@ impl App {
             dot: Vec::new(),
             recording: Vec::new(),
             in_key: false,
-            key_scrolled: false,
             dot_rev: DotMark::default(),
             command_start: 0,
             drag_extent: false,
@@ -1503,6 +1500,13 @@ impl App {
         }
         self.keep_cursor_out_of_folds();
         self.settle_search_landing();
+        // Several inputs can arrive before a frame. Leaving the line
+        // ends the exception even if the next key comes straight back.
+        if self.focused_pane().and_then(|p| p.scroll.top.get().eof)
+            .is_some_and(|e| e.line != self.buffer.cursor.line)
+        {
+            self.restore_margin(self.focus_pane);
+        }
         // `active_set` reads the block kinds, which an edit has just left
         // behind the text. Brought up to date here (a no-op at an unchanged
         // revision) rather than only before the next frame.
@@ -1623,7 +1627,6 @@ impl App {
     /// what moves; elsewhere the page moves and the cursor only follows when
     /// it would leave the screen (`frame::scrolled_view`).
     fn scroll_view(&mut self, delta: isize) {
-        self.key_scrolled = true;
         if self.view || self.config.layout.typewriter {
             let m = if delta > 0 { Motion::Down } else { Motion::Up };
             self.move_by(m, delta.unsigned_abs());
@@ -1729,9 +1732,6 @@ impl App {
     /// config bindings, the built-in grammar and `:` commands all land here,
     /// which is what keeps undo grouping and dot-repeat tractable.
     fn run(&mut self, cmd: Command) {
-        if !matches!(cmd.action, Action::ScrollView { .. }) {
-            self.restore_margin(self.focus_pane);
-        }
         if self.view && cmd.action.edits() {
             // Refused once with a way out, then the way out: `i` after the
             // message is the reader who found the editor and wants it.
@@ -2095,14 +2095,7 @@ impl App {
         if !outer {
             self.settle_reveal();
         }
-        // Some keys (prompts, pending mappings, Insert) never reach run.
-        // Leave the displayed top available until the key is decoded.
-        let pane = self.focus_pane;
-        self.key_scrolled = false;
         self.handle_key(key);
-        if !self.key_scrolled {
-            self.restore_margin(pane);
-        }
         if esc {
             self.search_landing = None;
         }
