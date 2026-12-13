@@ -230,6 +230,10 @@ middle or the bottom of the pane. The cursor stays where it is.
   along. A fold whose first line stops being
   a list item or a heading goes away; changing a heading's level changes how
   far its section reaches.
+- In a file longer than the pane, `Ctrl-e` and the wheel can bring the
+  last line to the top. The cursor follows it there even with `scroll_off`
+  set. A wrapped last line starts at its first row if it fits. A drawn
+  block scrolls to its last row.
 - `zt` and `zb` keep `scroll_off` lines between the cursor's line and the
   edge, as vim's do. A wrapped line is placed whole. In typewriter and
   read-only mode the cursor sets the view, so they do nothing.

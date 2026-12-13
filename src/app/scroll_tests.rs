@@ -157,11 +157,15 @@ fn cases(reveal: &str) -> Vec<(&'static str, App)> {
     draw(&mut folded);
     feed(&mut folded, "/# Two\rza");
     out.push(("a fold", folded));
-    // An embed taller than the pane, between lines and at the very top.
+    // An embed taller than the pane, between lines and at either end.
     let dir = std::env::temp_dir().join(format!("shoin-wheel-embed-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("frag.md"), lines("frag line", 30)).unwrap();
-    for (name, host) in [("a tall embed", format!("{}\n![[frag]]\n\n{}", lines("one", 10), lines("two", 30))), ("a tall embed first", format!("![[frag]]\n{}", lines("two", 30)))] {
+    for (name, host) in [
+        ("a tall embed", format!("{}\n![[frag]]\n\n{}", lines("one", 10), lines("two", 30))),
+        ("a tall embed first", format!("![[frag]]\n{}", lines("two", 30))),
+        ("a tall embed last", format!("{}\n![[frag]]", lines("one", 20))),
+    ] {
         let file = dir.join(format!("{}.md", name.replace(' ', "-")));
         std::fs::write(&file, host).unwrap();
         let mut config = Config::default();
@@ -199,21 +203,24 @@ fn wheel_through(name: &str, mut app: App, mode: &str, start: &str, up: bool) ->
     let reveal = app.config.layout.reveal.clone();
     let (height, pad) = window(&app);
     let mut wrong = vec![];
-    // The end of the text, as far as scrolling down goes: on the top row
-    // in read-only mode, `scroll_off` rows below the top in the others.
-    // (The empty line after a final newline has a row, but the cursor
-    // never stands on it, so it is not scrolled to.)
-    let at_end = |app: &App, top: usize| {
+    let end = |app: &App| {
         let cache = app.cache.borrow();
-        let last = match app.mode.allows_past_end() {
-            true => cache.total_rows() - 1,
-            false => cache.line_rows(app.buffer.last_line()).1,
-        };
-        if app.view { last < top + height } else { last <= top + pad }
+        let (first, last) = cache.line_rows(app.buffer.last_line());
+        if app.view {
+            (last + 1).saturating_sub(height)
+        } else if last < height {
+            0
+        } else if app.mode.allows_past_end() && cache.total_rows() > last + 1 {
+            cache.total_rows() - 1
+        } else if last - first >= height || cache.row(last).unwrap().embedded().is_some() {
+            last
+        } else {
+            first
+        }
     };
     for notch in 0..400 {
         let (top, _) = rows(&app);
-        if (up && top == 0) || (!up && at_end(&app, top)) {
+        if (up && top == 0) || (!up && top == end(&app)) {
             return wrong;
         }
         let (set, next) = wheel_set(&mut app, up);
@@ -229,7 +236,7 @@ fn wheel_through(name: &str, mut app: App, mode: &str, start: &str, up: bool) ->
             if set != now {
                 wrong.push(format!("the frame moved the view from {set}: {what}"));
             }
-            let lo = if now == 0 { 0 } else { now + pad };
+            let lo = if now == 0 { 0 } else { (now + pad).min(end(&app)) };
             let hi = now + height - 1 - pad;
             let total = app.cache.borrow().total_rows();
             if cursor < lo || (cursor > hi && now + height < total) {
@@ -249,7 +256,7 @@ fn wheel_through(name: &str, mut app: App, mode: &str, start: &str, up: bool) ->
 /// From the end, the middle or the start, the cursor at the start or the
 /// end of its line: wheeling up reaches the top of the file and wheeling
 /// down the end, the view moves every notch, and in every editing mode the
-/// cursor stays inside the view, `scroll_off` in from its edges.
+/// cursor keeps its margin until the last line reaches it.
 #[test]
 fn the_wheel_reaches_both_ends_with_the_cursor_in_view() {
     let modes = ["normal", "insert", "append", "visual", "visual line", "read-only"];
@@ -320,16 +327,12 @@ fn wheel_up_reaches_the_top_through_concealed_lines() {
     }
 }
 
-/// Wheeled down, the view goes on until the last line is `scroll_off`
-/// rows from the top, even when that line is wrapped and is drawn over
-/// more rows with the cursor on it; the row of the empty line after the
-/// final newline, which the cursor cannot stand on, is not scrolled to.
+/// The last line starts at the top even when revealing it changes its height.
 #[test]
 fn wheel_down_reaches_the_end_through_concealed_lines() {
     let mut app = app_sized(&concealed(), W, H);
     draw(&mut app);
     let mut screen = draw(&mut app);
-    let (_, pad) = window(&app);
     for _ in 0..100 {
         let next = wheel(&mut app, false);
         if next == screen {
@@ -339,8 +342,8 @@ fn wheel_down_reaches_the_end_through_concealed_lines() {
     }
     let last = app.buffer.last_line();
     assert_eq!(app.buffer.cursor.line, last);
-    let end = app.cache.borrow().line_rows(last).1;
-    assert_eq!(app.scroll_hint(), end - pad, "the last line's last row scroll_off rows from the top");
+    let end = app.cache.borrow().line_rows(last).0;
+    assert_eq!(app.scroll_hint(), end);
 }
 
 /// The matrix row at the top of the text area, laid out (`a₂₀`) or as
@@ -442,4 +445,93 @@ fn wheel_down_uses_the_wrapped_start_column_of_a_long_plain_line() {
     assert_eq!(app.buffer.cursor, Cursor::new(0, col));
     assert_eq!(app.scroll_hint(), 3);
     assert_eq!(frame::SOURCE_COL_SCANNED.with(|n| n.get()), 0);
+}
+
+fn ctrl_e(app: &mut App) {
+    app.on_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    app.sync_after_input();
+    draw(app);
+}
+
+#[test]
+fn scroll_to_last_line() {
+    for mouse in [false, true] {
+        let mut app = app_sized(&lines("line", 50), W, 15);
+        draw(&mut app);
+        assert_eq!(window(&app).0, 10);
+        feed(&mut app, "lll");
+        for _ in 0..55 {
+            if mouse {
+                wheel(&mut app, false);
+            } else {
+                ctrl_e(&mut app);
+            }
+        }
+        draw(&mut app);
+        assert_eq!(rows(&app), (49, 49));
+        assert_eq!(app.buffer.cursor.col, 3);
+        feed(&mut app, "k");
+        draw(&mut app);
+        assert_eq!(rows(&app), (45, 48));
+        feed(&mut app, "G");
+        draw(&mut app);
+        assert_eq!(rows(&app), (45, 49));
+    }
+}
+
+#[test]
+fn scroll_end_in_a_split_and_a_short_file() {
+    let mut app = app_sized(&lines("short", 5), W, H);
+    draw(&mut app);
+    ctrl_e(&mut app);
+    wheel(&mut app, false);
+    assert_eq!(rows(&app), (0, 0));
+
+    let mut app = app_sized(&lines("line", 20), W, 2 * H);
+    feed(&mut app, ":split\r");
+    draw(&mut app);
+    for _ in 0..22 {
+        ctrl_e(&mut app);
+    }
+    assert_eq!(rows(&app), (19, 19));
+    wheel(&mut app, true);
+    assert_eq!(rows(&app), (16, 19));
+}
+
+#[test]
+fn scroll_end_on_wrapped_text_and_blocks() {
+    for reveal in ["insert", "cursor"] {
+        for tail in [
+            paragraph("word", 4),
+            tall_math(30),
+            "| x | y |\n|---|---|\n| a | b |".into(),
+            "```mermaid\ngraph TD\nA-->B\n```".into(),
+        ] {
+            let mut app = app_sized(&format!("{}\n{tail}", lines("line", 20)), W, H);
+            app.config.layout.reveal = reveal.into();
+            if tail.starts_with("```") {
+                app.config.markdown.mermaid_renderer = Some("merman".into());
+                *app.mermaid.get_mut() = crate::render::diagrams::Diagrams::stub(
+                    |_| crate::render::mermaid::RenderState::Ready((0..30).map(|i| i.to_string()).collect()),
+                    Default::default(),
+                );
+            }
+            draw(&mut app);
+            for _ in 0..25 {
+                if app.mermaid.get_mut().complete() {
+                    app.mermaid_revision += 1;
+                    draw(&mut app);
+                }
+                wheel(&mut app, false);
+            }
+            let (first, last) = app.cache.borrow().line_rows(app.buffer.last_line());
+            if reveal == "insert" && tail.starts_with("```") {
+                assert_eq!(last - first + 1, 30);
+            }
+            let end = if tail.starts_with("word") { first } else { last };
+            assert_eq!(rows(&app), (end, end), "{reveal}");
+            ctrl_e(&mut app);
+            assert_eq!(rows(&app), (end, end), "{reveal}");
+        }
+    }
 }

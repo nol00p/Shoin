@@ -330,15 +330,8 @@ fn render_pane(
     } else {
         kept_drawn_row(&cache, cursor, app.reading_top(pane.id)).unwrap_or(cursor_row)
     };
-    let top = scroll_offset(
-        shown_row,
-        scroll_end(app, doc.buffer.last_line(), &cache),
-        &lay,
-        &cfg.layout,
-        cfg.editor.scroll_off,
-        anchored_top(app, &cache, pane),
-        app.view,
-    );
+    let top = pane_top(app, &cache, &lay, doc.buffer.last_line(),
+        shown_row, anchored_top(app, &cache, pane));
     // Persist the computed top, not just the value this frame drew: without
     // this, `scroll_offset`'s "stay put unless the cursor leaves the padded
     // zone" check always sees a stale baseline and re-derives from scratch
@@ -1600,16 +1593,7 @@ pub fn visible_line_range(app: &App, area: Rect) -> Option<(usize, usize)> {
     let mut cache = app.cache.borrow_mut();
     cache.sync(app, lay.measure);
 
-    let (cursor_row, _) = cache.locate(app.buffer.cursor.line, app.buffer.cursor.col);
-    let top = scroll_offset(
-        view_row(app, &cache, app.buffer.cursor, cursor_row, app.reading_top(app.focus_pane)),
-        scroll_end(app, app.buffer.last_line(), &cache),
-        &lay,
-        &cfg.layout,
-        cfg.editor.scroll_off,
-        app.scroll_hint(),
-        app.view,
-    );
+    let top = focused_top(app, &cache, &lay);
     let first = cache.row(top)?.line();
     let last_row = (top + lay.height as usize)
         .min(cache.total_rows())
@@ -1643,16 +1627,12 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Curs
         return None;
     }
     let cursor_row = shown_cursor_row(app, &cache, cursor);
-    let top = scroll_offset(
-        cursor_row,
-        total,
-        &lay,
-        &cfg.layout,
-        cfg.editor.scroll_off,
-        app.scroll_hint(),
-        app.view,
-    );
+    let top = pane_top(app, &cache, &lay, app.buffer.last_line(),
+        cursor_row, app.scroll_hint());
     let window = Window::of(app, &cache, &lay);
+    if delta > 0 && (top >= window.last_top || cache.line_rows(app.buffer.last_line()).1 < window.height) {
+        return None;
+    }
     let new_top = (top as isize + delta).clamp(0, window.last_top as isize) as usize;
     let mut at = view_top(app, &cache, new_top)?;
     let (cursor, kept) = carried_cursor(app, &cache, &window, new_top, cursor_row)?;
@@ -1715,7 +1695,7 @@ pub fn view_showing_cursor(app: &App, area: Rect, top: usize) -> Option<usize> {
     cache.sync(app, lay.measure);
 
     let cursor_row = shown_cursor_row(app, &cache, app.buffer.cursor);
-    Some(scroll_offset(cursor_row, cache.total_rows(), &lay, &cfg.layout, cfg.editor.scroll_off, top, app.view))
+    Some(pane_top(app, &cache, &lay, app.buffer.last_line(), cursor_row, top))
 }
 
 /// The row the focused pane shows the cursor on, in the rows the last sync
@@ -1732,14 +1712,46 @@ fn shown_cursor_row(app: &App, cache: &RenderCache, cursor: Cursor) -> usize {
     view_row(app, cache, cursor, row, app.reading_top(app.focus_pane))
 }
 
+fn focused_top(app: &App, cache: &RenderCache, lay: &Layout) -> usize {
+    let row = shown_cursor_row(app, cache, app.buffer.cursor);
+    pane_top(app, cache, lay, app.buffer.last_line(), row, app.scroll_hint())
+}
+
+/// Keep an explicit scroll into the top margin at EOF. A motion back
+/// above the last line restores the usual margin immediately.
+fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, last_line: usize, row: usize, previous: usize) -> usize {
+    let top = scroll_offset(row, scroll_end(app, last_line, cache), lay, &app.config.layout,
+        app.config.editor.scroll_off, previous, app.view);
+    if !app.view && !app.config.layout.typewriter && top < previous {
+        let end = scroll_limit(app, cache, last_line, usize::from(lay.height));
+        if previous <= end && end <= row {
+            return previous;
+        }
+    }
+    top
+}
+
+/// A wrapped final line starts at its first row. If it cannot fit in
+/// the pane, keep its continuation rows reachable. Drawn blocks scroll
+/// one row at a time even when the whole block would fit.
+pub(crate) fn scroll_limit(app: &App, cache: &RenderCache, last_line: usize, height: usize) -> usize {
+    let (first, last) = cache.line_rows(last_line);
+    if app.mode.allows_past_end() && last + 1 < cache.total_rows() {
+        return cache.total_rows() - 1;
+    }
+    if last - first >= height || (first != last && drawn_row(cache, last).is_some()) {
+        last
+    } else {
+        first
+    }
+}
+
 /// The rows of a pane a scrolled view's cursor must stay in.
 struct Window {
     height: usize,
     /// `scroll_off`, as far as the pane's height allows it.
     pad: usize,
-    /// The last row the view can start at. `scroll_offset` pulls the top
-    /// back to keep `pad` rows above the cursor, so a top any later than
-    /// this would only be undone on the next frame.
+    /// The last row the view can start at.
     last_top: usize,
     total: usize,
 }
@@ -1749,13 +1761,8 @@ impl Window {
         let total = cache.total_rows();
         let height = (lay.height as usize).max(1);
         let pad = (app.config.editor.scroll_off as usize).min(height.saturating_sub(1) / 2);
-        // The last row the cursor can stand on: the empty line after a
-        // final newline has a row, but only Insert's cursor goes there.
-        let last = match app.mode.allows_past_end() {
-            true => total - 1,
-            false => cache.line_rows(app.buffer.last_line()).1.min(total - 1),
-        };
-        Window { height, pad, last_top: last.saturating_sub(pad), total }
+        let last_top = scroll_limit(app, cache, app.buffer.last_line(), height);
+        Window { height, pad, last_top, total }
     }
 }
 
@@ -1772,7 +1779,7 @@ fn carried_cursor(
     let cfg = &app.config;
     let cursor = app.buffer.cursor;
     let Window { height, pad, total, .. } = *window;
-    let lo = if top == 0 { 0 } else { top + pad };
+    let lo = if top == 0 { 0 } else { (top + pad).min(window.last_top) };
     let hi = (top + height - 1).saturating_sub(pad).min(total - 1).max(lo);
     let down = cursor_row < lo;
     let mut row = match cursor_row {
@@ -2213,16 +2220,7 @@ pub(crate) fn drawn_screen_row(
     let lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
     let mut cache = app.cache.borrow_mut();
     cache.sync(app, lay.measure);
-    let (cursor_row, _) = cache.locate(app.buffer.cursor.line, app.buffer.cursor.col);
-    let top = scroll_offset(
-        view_row(app, &cache, app.buffer.cursor, cursor_row, app.reading_top(app.focus_pane)),
-        scroll_end(app, app.buffer.last_line(), &cache),
-        &lay,
-        &cfg.layout,
-        cfg.editor.scroll_off,
-        app.scroll_hint(),
-        app.view,
-    );
+    let top = focused_top(app, &cache, &lay);
     let last = (top + usize::from(lay.height)).min(cache.total_rows()).checked_sub(1)?;
     let off = (cfg.editor.scroll_off as usize).min(last.saturating_sub(top) / 2);
     let row = match motion {
@@ -2435,16 +2433,7 @@ fn locate(app: &App, area: Rect, col: u16, row: u16, clamp: bool) -> Option<(Cur
     let mut cache = app.cache.borrow_mut();
     cache.sync(app, lay.measure);
 
-    let (cursor_row, _) = cache.locate(app.buffer.cursor.line, app.buffer.cursor.col);
-    let top = scroll_offset(
-        view_row(app, &cache, app.buffer.cursor, cursor_row, app.reading_top(app.focus_pane)),
-        scroll_end(app, app.buffer.last_line(), &cache),
-        &lay,
-        &cfg.layout,
-        cfg.editor.scroll_off,
-        app.scroll_hint(),
-        app.view,
-    );
+    let top = focused_top(app, &cache, &lay);
 
     if lay.height == 0 {
         return None;
