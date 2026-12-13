@@ -19,6 +19,11 @@
   whole block for display math). `\label`, `\tag` and `\nonumber` are
   not drawn, and `:set conceal` off shows every line raw (#78, #208,
   #209).
+- `gf` on `\input{x}` or `\include{x}` in a `.tex` file opens `x` or
+  `x.tex` next to the file, and on `\includegraphics{x}` the file with
+  the first extension LaTeX would try. A missing file is an error and is
+  never created; `gf` elsewhere in a `.tex` file is still refused (#78,
+  #224).
 
 **Editing**
 
@@ -40,6 +45,10 @@
   and Esc draws it again. `dd`, `yy` and `cc` on a drawn block take the
   whole block, and character edits there say `drawn block — press i to
   edit`. Tables are edited as text (#220).
+- `Ctrl-e` and the mouse wheel scroll until the last line is at the top
+  of the pane, as in Neovim, even with `scroll_off` set. Moving or
+  searching within that line keeps the view; moving off it, editing,
+  folding or resizing brings the margin back (#225).
 
 **Display**
 
