@@ -206,12 +206,13 @@ fn wheel_through(name: &str, mut app: App, mode: &str, start: &str, up: bool) ->
     let end = |app: &App| {
         let cache = app.cache.borrow();
         let (first, last) = cache.line_rows(app.buffer.last_line());
+        let reachable = if app.mode.allows_past_end() { cache.total_rows() - 1 } else { last };
         if app.view {
             (last + 1).saturating_sub(height)
-        } else if last < height {
+        } else if reachable < height {
             0
-        } else if app.mode.allows_past_end() && cache.total_rows() > last + 1 {
-            cache.total_rows() - 1
+        } else if reachable > last {
+            reachable
         } else if last - first >= height || cache.row(last).unwrap().embedded().is_some() {
             last
         } else {
@@ -239,7 +240,7 @@ fn wheel_through(name: &str, mut app: App, mode: &str, start: &str, up: bool) ->
             let lo = if now == 0 { 0 } else { (now + pad).min(end(&app)) };
             let hi = now + height - 1 - pad;
             let total = app.cache.borrow().total_rows();
-            if cursor < lo || (cursor > hi && now + height < total) {
+            if cursor < now || cursor < lo || (cursor > hi && now + height < total) {
                 wrong.push(format!("cursor outside the view: {what}"));
             }
         }
@@ -534,4 +535,58 @@ fn scroll_end_on_wrapped_text_and_blocks() {
             assert_eq!(rows(&app), (end, end), "{reveal}");
         }
     }
+}
+
+#[test]
+fn eof_margin_after_cursor_motion() {
+    let mut app = app_sized(&(lines("line", 20) + &paragraph("word", 6)), W, 15);
+    draw(&mut app);
+    feed(&mut app, "G$");
+    draw(&mut app);
+    feed(&mut app, "0");
+    draw(&mut app);
+    assert_eq!(rows(&app), (17, 20));
+}
+
+#[test]
+fn eof_margin_after_resize() {
+    let mut app = app_sized(&lines("line", 20), W, 8);
+    draw(&mut app);
+    feed(&mut app, "G");
+    draw(&mut app);
+    app.term_size = (W, H);
+    draw(&mut app);
+    assert_eq!(rows(&app), (16, 19));
+}
+
+#[test]
+fn eof_insert_row_beyond_a_full_pane() {
+    let mut app = app_sized(&lines("line", 10), W, 15);
+    draw(&mut app);
+    feed(&mut app, "i");
+    for _ in 0..4 {
+        wheel(&mut app, false);
+    }
+    assert_eq!(rows(&app), (10, 10));
+}
+
+#[test]
+fn eof_scroll_survives_resize_and_split() {
+    let mut app = app_sized(&lines("line", 50), W, 15);
+    draw(&mut app);
+    for _ in 0..17 {
+        wheel(&mut app, false);
+    }
+    app.term_size = (W, 2 * H);
+    draw(&mut app);
+    assert_eq!(rows(&app), (49, 49));
+    let original = app.focus_pane;
+    feed(&mut app, ":split\r");
+    draw(&mut app);
+    assert_ne!(original, app.focus_pane);
+    assert_eq!(rows(&app), (49, 49));
+    feed(&mut app, "k");
+    draw(&mut app);
+    assert_eq!(rows(&app), (45, 48));
+    assert_eq!(app.layout.pane(original).unwrap().scroll.get(), 49);
 }

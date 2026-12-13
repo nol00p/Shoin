@@ -547,7 +547,7 @@ fn wheel_cursor_in_view(app: &App) -> bool {
     let end = frame::scroll_limit(app, &cache, app.buffer.last_line(), height);
     let lo = if top == 0 { 0 } else { (top + pad).min(end) };
     let hi = top + height - 1 - pad;
-    lo <= row && (row <= hi || top + height >= total)
+    top <= row && lo <= row && (row <= hi || top + height >= total)
 }
 
 /// Read-only mode's view of the focused pane: the row it starts at and the
@@ -867,4 +867,15 @@ fn check_cursor(app: &App) -> Result<(), String> {
         return Err(format!("cursor {cursor:?} outside {:?}", text(app)));
     }
     Ok(())
+}
+
+#[test]
+fn eof_cursor_above_wrapped_top_is_out_of_view() {
+    let mut app = app_with(&"word ".repeat(40));
+    app.term_size = (80, 20);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    term.draw(|f| frame::render(f, &app)).unwrap();
+    assert!(app.cache.borrow().total_rows() > 1);
+    app.focused_pane().unwrap().scroll.set(1);
+    assert!(!wheel_cursor_in_view(&app));
 }

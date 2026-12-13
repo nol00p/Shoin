@@ -21,6 +21,7 @@ use crate::input::mode::{Mode, Prompt, PromptKind};
 use crate::render::align::{self, TextAlign};
 use crate::render::cache::RenderCache;
 use crate::render::markdown::block::BlockKind;
+use crate::render::pane::ScrollTop;
 use crate::render::splash;
 use crate::render::focus::FocusRegion;
 use crate::render::layout::{
@@ -330,14 +331,15 @@ fn render_pane(
     } else {
         kept_drawn_row(&cache, cursor, app.reading_top(pane.id)).unwrap_or(cursor_row)
     };
-    let top = pane_top(app, &cache, &lay, doc.buffer.last_line(),
-        shown_row, anchored_top(app, &cache, pane));
+    let scroll = pane_top(app, &cache, &lay, doc.buffer.last_line(),
+        shown_row, ScrollTop { row: anchored_top(app, &cache, pane), ..pane.scroll.top.get() });
+    let top = scroll.row;
     // Persist the computed top, not just the value this frame drew: without
     // this, `scroll_offset`'s "stay put unless the cursor leaves the padded
     // zone" check always sees a stale baseline and re-derives from scratch
     // every frame, which reads as the viewport jumping around on navigation
     // instead of scrolling smoothly.
-    pane.scroll.set(top);
+    pane.scroll.top.set(scroll);
     // And where it is in the text, for the next frame to find it again.
     let anchor = (!app.view).then(|| anchor_at(&cache, top)).flatten();
     match anchor {
@@ -1613,7 +1615,7 @@ pub fn visible_line_range(app: &App, area: Rect) -> Option<(usize, usize)> {
 /// display block's source instead of its layout), so the new top comes
 /// with where it is in the text, for [`settled_view`] to find it again in
 /// the rows the next frame draws.
-pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Cursor, Option<ReadingTop>, ViewTop)> {
+pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(ScrollTop, Cursor, Option<ReadingTop>, ViewTop)> {
     let cfg = &app.config;
     let rect = focused_rect(app, area)?;
     let lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
@@ -1628,9 +1630,9 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Curs
     }
     let cursor_row = shown_cursor_row(app, &cache, cursor);
     let top = pane_top(app, &cache, &lay, app.buffer.last_line(),
-        cursor_row, app.scroll_hint());
+        cursor_row, focused_scroll(app)).row;
     let window = Window::of(app, &cache, &lay);
-    if delta > 0 && (top >= window.last_top || cache.line_rows(app.buffer.last_line()).1 < window.height) {
+    if delta > 0 && (top >= window.last_top || last_reachable(app, &cache, app.buffer.last_line()) < window.height) {
         return None;
     }
     let new_top = (top as isize + delta).clamp(0, window.last_top as isize) as usize;
@@ -1642,14 +1644,14 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(usize, Curs
     {
         at.entering_embed = Some((top, cursor.line));
     }
-    Some((new_top, cursor, kept, at))
+    Some((window.scroll(new_top), cursor, kept, at))
 }
 
 /// The view [`scrolled_view`] asked for, in the rows as they are now: its
 /// top found again by its place in the text, and the cursor carried inside
 /// it once more if the lines it moved between are drawn another way now.
 /// `None` when the top's place is gone (no text).
-pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(usize, Cursor, Option<ReadingTop>)> {
+pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(ScrollTop, Cursor, Option<ReadingTop>)> {
     let cfg = &app.config;
     let rect = focused_rect(app, area)?;
     let lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
@@ -1677,16 +1679,16 @@ pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(usize, Curso
             && previous_top < source_top && source_top < top
             && !crate::render::conceal::ActiveSet::compute(&app.mode, &carried, app.anchor).contains(line)
         {
-            return Some((source_top, cursor, kept));
+            return Some((window.scroll(source_top), cursor, kept));
         }
     }
-    Some((top, carried, kept))
+    Some((window.scroll(top), carried, kept))
 }
 
 /// The top the next frame draws with the cursor where it is, from a view
 /// that starts at `top`: `top` itself while the cursor is inside it, else
 /// moved just far enough to show it, as the frame would.
-pub fn view_showing_cursor(app: &App, area: Rect, top: usize) -> Option<usize> {
+pub fn view_showing_cursor(app: &App, area: Rect, top: ScrollTop) -> Option<ScrollTop> {
     let cfg = &app.config;
     let rect = focused_rect(app, area)?;
     let lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
@@ -1712,23 +1714,35 @@ fn shown_cursor_row(app: &App, cache: &RenderCache, cursor: Cursor) -> usize {
     view_row(app, cache, cursor, row, app.reading_top(app.focus_pane))
 }
 
+fn focused_scroll(app: &App) -> ScrollTop {
+    app.layout.pane(app.focus_pane).map(|p| p.scroll.top.get()).unwrap_or_default()
+}
+
 fn focused_top(app: &App, cache: &RenderCache, lay: &Layout) -> usize {
     let row = shown_cursor_row(app, cache, app.buffer.cursor);
-    pane_top(app, cache, lay, app.buffer.last_line(), row, app.scroll_hint())
+    pane_top(app, cache, lay, app.buffer.last_line(), row, focused_scroll(app)).row
 }
 
 /// Keep an explicit scroll into the top margin at EOF. A motion back
 /// above the last line restores the usual margin immediately.
-fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, last_line: usize, row: usize, previous: usize) -> usize {
+fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, last_line: usize, row: usize, previous: ScrollTop) -> ScrollTop {
     let top = scroll_offset(row, scroll_end(app, last_line, cache), lay, &app.config.layout,
-        app.config.editor.scroll_off, previous, app.view);
-    if !app.view && !app.config.layout.typewriter && top < previous {
+        app.config.editor.scroll_off, previous.row, app.view);
+    if previous.eof && !app.view && !app.config.layout.typewriter && top < previous.row {
         let end = scroll_limit(app, cache, last_line, usize::from(lay.height));
-        if previous <= end && end <= row {
+        if previous.row <= end && end <= row {
             return previous;
         }
     }
-    top
+    ScrollTop { row: top, eof: false }
+}
+
+fn last_reachable(app: &App, cache: &RenderCache, last_line: usize) -> usize {
+    if app.mode.allows_past_end() {
+        cache.total_rows() - 1
+    } else {
+        cache.line_rows(last_line).1
+    }
 }
 
 /// A wrapped final line starts at its first row. If it cannot fit in
@@ -1736,8 +1750,9 @@ fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, last_line: usize, row:
 /// one row at a time even when the whole block would fit.
 pub(crate) fn scroll_limit(app: &App, cache: &RenderCache, last_line: usize, height: usize) -> usize {
     let (first, last) = cache.line_rows(last_line);
-    if app.mode.allows_past_end() && last + 1 < cache.total_rows() {
-        return cache.total_rows() - 1;
+    let reachable = last_reachable(app, cache, last_line);
+    if reachable > last {
+        return reachable;
     }
     if last - first >= height || (first != last && drawn_row(cache, last).is_some()) {
         last
@@ -1757,6 +1772,10 @@ struct Window {
 }
 
 impl Window {
+    fn scroll(&self, row: usize) -> ScrollTop {
+        ScrollTop { row, eof: row + self.pad > self.last_top }
+    }
+
     fn of(app: &App, cache: &RenderCache, lay: &Layout) -> Window {
         let total = cache.total_rows();
         let height = (lay.height as usize).max(1);

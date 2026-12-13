@@ -1675,7 +1675,7 @@ impl App {
             top = frame::view_showing_cursor(self, area, top).unwrap_or(top);
         }
         if let Some(pane) = self.focused_pane() {
-            pane.scroll.set(top);
+            pane.scroll.top.set(top);
         }
         // The top is set in the rows the next frame draws: the place the
         // last frame's top was kept by must not move it back.
