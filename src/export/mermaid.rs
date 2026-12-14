@@ -235,16 +235,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn batch_deadline_cancels_and_reaps_the_renderer() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = std::env::temp_dir().join(format!("shoin-mermaid-batch-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let executable = root.join("renderer");
-        std::fs::write(&executable, r#"#!/bin/sh
+        crate::test_support::write_executable(&executable, r#"#!/bin/sh
 echo $$ > "$0.pid"
 exec sleep 30
-"#).unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#);
         let results = raster_batch(
             executable.to_str().unwrap(), &["graph LR".into()],
             MermaidRenderer::default(), Duration::from_millis(600),

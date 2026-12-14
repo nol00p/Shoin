@@ -8004,12 +8004,10 @@ fn screen_of(app: &mut App, w: u16, h: u16) -> Vec<String> {
 #[cfg(unix)]
 #[test]
 fn mermaid_preview_replaces_the_fence_and_reveals_current_source() {
-    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     let executable = std::env::temp_dir().join(format!("shoin-mermaid-preview-{}", std::process::id()));
-    std::fs::write(&executable, "#!/bin/sh\nprintf 'diagram row\\n'\n").unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_support::write_executable(&executable, "#!/bin/sh\nprintf 'diagram row\\n'\n");
     let mut config = crate::test_support::legacy_config();
     config.layout.conceal = true;
     config.markdown.mermaid_renderer = Some(executable.to_string_lossy().into_owned());
@@ -8531,14 +8529,12 @@ fn config_reload_clears_mermaid_failures_even_when_the_executable_is_unchanged()
 #[cfg(unix)]
 #[test]
 fn html_export_waits_for_mermaid_off_the_editor_thread() {
-    use std::os::unix::fs::PermissionsExt;
-
     let (d, mut app) = vault(
         "start\n\n```mermaid\ngraph LR\nA-->B\n```\n",
-        &[("renderer", "#!/bin/sh\nwhile [ ! -f \"$0.go\" ]; do sleep .01; done\nexit 1\n")],
+        &[],
     );
     let executable = d.join("renderer");
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_support::write_executable(&executable, "#!/bin/sh\nwhile [ ! -f \"$0.go\" ]; do sleep .01; done\nexit 1\n");
     app.config.markdown.mermaid_renderer = executable.to_str().map(str::to_owned);
 
     let dest = d.join("note.html");
@@ -8562,14 +8558,12 @@ fn html_export_waits_for_mermaid_off_the_editor_thread() {
 #[cfg(unix)]
 #[test]
 fn html_export_refuses_a_source_renamed_to_the_destination() {
-    use std::os::unix::fs::PermissionsExt;
-
     let (d, mut app) = vault(
         "start\n\n```mermaid\ngraph LR\nA-->B\n```\n",
-        &[("renderer", "#!/bin/sh\ntouch \"$0.ready\"; while [ ! -f \"$0.go\" ]; do sleep .01; done\nexit 1\n")],
+        &[],
     );
     let executable = d.join("renderer");
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_support::write_executable(&executable, "#!/bin/sh\ntouch \"$0.ready\"; while [ ! -f \"$0.go\" ]; do sleep .01; done\nexit 1\n");
     app.config.markdown.mermaid_renderer = executable.to_str().map(str::to_owned);
 
     let dest = d.join("note.html");

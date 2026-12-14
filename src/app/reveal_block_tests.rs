@@ -196,7 +196,6 @@ fn tex_math_rows_keep_source_lines_through_comment_and_number_removal() {
 #[cfg(unix)]
 mod file_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -233,8 +232,7 @@ mod file_tests {
         let fixture = Fixture::new();
         std::fs::write(fixture.0.join("frag.md"), "fragment\n").unwrap();
         let stub = fixture.0.join("renderer");
-        std::fs::write(&stub, "#!/bin/sh\ncat >/dev/null\necho diagram\n").unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::write_executable(&stub, "#!/bin/sh\ncat >/dev/null\necho diagram\n");
         let blocks = [FRACTION, "```mermaid\ngraph TD\nA-->B\n```", "![[frag]]"];
         let mut seed = 217u64;
         let mut pick = |n: usize| {
@@ -357,14 +355,13 @@ mod file_tests {
     fn mermaid_text_and_pictures_keep_their_rows_in_normal() {
         let fixture = Fixture::new();
         let stub = fixture.0.join("renderer");
-        std::fs::write(&stub, r#"#!/bin/sh
+        crate::test_support::write_executable(&stub, r#"#!/bin/sh
 cat >/dev/null
 case "$*" in
   *png*) cat "$(dirname "$0")/diagram.png" ;;
   *) printf 'text diagram 1\ntext diagram 2\ntext diagram 3\n' ;;
 esac
-"#).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#);
         std::fs::write(fixture.0.join("diagram.png"), crate::test_support::sized_png(280, 96)).unwrap();
         for picture in [false, true] {
             let mut config = config();
@@ -424,8 +421,7 @@ esac
     fn mermaid_and_embed_blocks_are_one_unit() {
         let fixture = Fixture::new();
         let stub = fixture.0.join("renderer");
-        std::fs::write(&stub, "#!/bin/sh\ncat >/dev/null\nprintf 'text diagram 1\\ntext diagram 2\\n'\n").unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::write_executable(&stub, "#!/bin/sh\ncat >/dev/null\nprintf 'text diagram 1\\ntext diagram 2\\n'\n");
         let mut config = config();
         config.markdown.mermaid_renderer = Some(stub.to_string_lossy().into_owned());
         let source = "before\n\n```mermaid\ngraph TD\nA-->B\n```\nafter\n";

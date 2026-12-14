@@ -705,7 +705,7 @@ fn literal_rows(bytes: &[u8]) -> Result<Arc<[String]>, Failure> {
 mod tests {
     use super::*;
     use std::fs::{self, DirBuilder};
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::DirBuilderExt;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -731,8 +731,7 @@ mod tests {
             DirBuilder::new().mode(0o700).create(&dir).unwrap();
             let fake = Self(dir);
             let executable = fake.0.join("renderer");
-            fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_support::write_executable(&executable, &format!("#!/bin/sh\n{script}\n"));
             fake
         }
 
