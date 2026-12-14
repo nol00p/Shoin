@@ -48,7 +48,9 @@
 - `Ctrl-e` and the mouse wheel scroll until the last line is at the top
   of the pane, as in Neovim, even with `scroll_off` set. Moving or
   searching within that line keeps the view; moving off it, editing,
-  folding or resizing brings the margin back (#225).
+  folding or resizing brings the margin back where Neovim puts it: a
+  short pane is refilled from above, so `k` from the last line alone
+  centres the cursor as Neovim does (#225, #229).
 
 **Display**
 
