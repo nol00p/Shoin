@@ -715,7 +715,7 @@ fn leaving_eof_as_neovim() {
     let mut mismatches = vec![];
     for (action, short, tall) in [
         ("k", 41, 46), ("kj", 41, 46), ("j", 50, 50), ("G", 50, 50),
-        ("gg", 1, 1), ("ggG", 41, 16), ("?30\r", 26, 13), ("?45\r", 41, 42),
+        ("gg", 1, 1), ("ggG", 41, 16), ("gg redraw G", 41, 16), ("?30\r", 26, 13), ("?45\r", 41, 42),
         ("dd", 40, 46), ("undo dd", 41, 46), ("ix", 47, 47),
         ("Ctrl-y", 49, 49), ("Ctrl-y k", 46, 46), ("wheel up", 47, 47),
         ("12k", 34, 35), ("13k", 33, 16),
@@ -729,6 +729,12 @@ fn leaving_eof_as_neovim() {
             }
             assert_eq!(rows(&app), (49, 49));
             match action {
+                "gg redraw G" => {
+                    feed(&mut app, "gg");
+                    draw(&mut app);
+                    assert_eq!(rows(&app), (0, 0));
+                    feed(&mut app, "G");
+                }
                 "undo dd" => {
                     feed(&mut app, "dd");
                     draw(&mut app);
@@ -774,6 +780,56 @@ fn eof_refill_counts_screen_rows() {
                 let want = if height <= 11 { end - usize::from(height) } else { row - 3 };
                 assert_eq!(after, want, "{reveal}, height {height}, {top} -> {row}");
             }
+        }
+    }
+}
+
+#[test]
+fn ordinary_scroll_back_to_last_line() {
+    let mut app = app_sized(&lines("line", 50), W, 15);
+    draw(&mut app);
+    feed(&mut app, "G");
+    draw(&mut app);
+    assert_eq!(rows(&app), (43, 49));
+    app.absorb(CtEvent::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)));
+    draw(&mut app);
+    assert_eq!(rows(&app), (42, 48));
+    feed(&mut app, "G");
+    draw(&mut app);
+    assert_eq!(rows(&app), (43, 49));
+}
+
+/// Outside the borrowed top margin, main keeps the old top between
+/// the two scroll_off bounds, even if the window shows filler.
+#[test]
+fn ordinary_scroll_matches_margin_rule() {
+    let mut seed = 229_u32;
+    for height in [10, 15, 35] {
+        let mut app = app_sized(&lines("line", 50), W, height + 5);
+        draw(&mut app);
+        let (h, pad) = window(&app);
+        let mut top = 0usize;
+        for step in 0..250 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let action = (seed >> 16) % 10;
+            match action {
+                0..=2 => {
+                    let down = action == 0 && top + 1 + pad <= 49;
+                    top = if down { top + 1 } else { top.saturating_sub(1) };
+                    let key = KeyCode::Char(if down { 'e' } else { 'y' });
+                    app.absorb(CtEvent::Key(KeyEvent::new(key, KeyModifiers::CONTROL)));
+                }
+                3 | 4 => {
+                    let down = action == 3 && top + 3 + pad <= 49;
+                    top = if down { top + 3 } else { top.saturating_sub(3) };
+                    wheel(&mut app, !down);
+                }
+                i => feed(&mut app, ["G", "gg", "k", "j", "5k"][i as usize - 5]),
+            }
+            draw(&mut app);
+            let (got, row) = rows(&app);
+            top = top.min(row.saturating_sub(pad)).max((row + pad + 1).saturating_sub(h));
+            assert_eq!(got, top, "height {h}, step {step}, action {action}");
         }
     }
 }

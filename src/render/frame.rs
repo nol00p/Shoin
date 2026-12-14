@@ -1750,12 +1750,7 @@ pub(crate) fn settle_eof(app: &App, area: Rect) {
     let cursor = app.buffer.cursor;
     let row = shown_cursor_row(app, &cache, cursor);
     let previous = anchored_top(app, &cache, pane);
-    let mut top = pane_top(app, &cache, &lay, app, cursor.line, row, previous);
-    // Keep the bottom margin relaxed through the rest of the batch
-    // (ggG). Drawing a frame away from EOF ends that adjustment.
-    if top.eof.is_none() && !app.view && !app.config.layout.typewriter {
-        top.eof = previous.eof.map(|e| EofScroll { explicit: false, ..e });
-    }
+    let top = pane_top(app, &cache, &lay, app, cursor.line, row, previous);
     if top != pane.scroll.top.get() {
         remember_top(app, &cache, pane, top);
     }
@@ -1789,7 +1784,12 @@ fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, doc: &crate::app::Buff
         // text off the top just to make room for a bottom margin.
         top.min(previous.row.max(full))
     };
-    let eof = (top >= full && top > 0).then_some(EofScroll { explicit: false, ..context });
+    // After leaving the last screenful, allow one motion back (ggG).
+    // Remember the landing line so redraws and same-line keys don't
+    // consume that motion. Another move away restores ordinary scrolling.
+    let landing = EofScroll { explicit: false, ..context };
+    let eof = (top >= full || previous.row >= full || previous.eof == Some(landing))
+        .then_some(landing);
     ScrollTop { row: top, eof }
 }
 
@@ -1824,16 +1824,14 @@ struct Window {
     pad: usize,
     /// The last row the view can start at.
     last_top: usize,
-    end: usize,
     context: EofScroll,
     total: usize,
 }
 
 impl Window {
     fn scroll(&self, row: usize, cursor: Cursor) -> ScrollTop {
-        let borrowed = row + self.pad > self.last_top;
-        let eof = (borrowed || row + self.height > self.end).then_some(EofScroll {
-            explicit: borrowed, line: cursor.line, ..self.context
+        let eof = (row + self.pad > self.last_top).then_some(EofScroll {
+            line: cursor.line, ..self.context
         });
         ScrollTop { row, eof }
     }
@@ -1843,9 +1841,8 @@ impl Window {
         let height = (lay.height as usize).max(1);
         let pad = (app.config.editor.scroll_off as usize).min(height.saturating_sub(1) / 2);
         let last_top = scroll_limit(app, cache, app.buffer.last_line(), height);
-        let end = last_reachable(app, cache, app.buffer.last_line()) + 1;
         let context = scroll_context(app, cache, lay, app.buffer.cursor.line);
-        Window { height, pad, last_top, total, end, context }
+        Window { height, pad, last_top, total, context }
     }
 }
 
