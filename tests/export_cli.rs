@@ -263,8 +263,8 @@ fn early_pdf_exit_stops_the_layout_engine() {
         fs::write(&dest, "original\n").unwrap();
         let tmp = vault.0.join("tmp");
         fs::create_dir(&tmp).unwrap();
-        let script = vault.0.join("pandoc");
-        fs::write(&script, format!(r#"#!/bin/sh
+        let source = vault.0.join("pandoc.sh");
+        fs::write(&source, format!(r#"#!/bin/sh
 /bin/sleep 30 &
 echo "$!" > engine
 while [ "$1" != --output ]; do shift; done
@@ -272,12 +272,19 @@ echo converted > "$2"
 echo 'fixture diagnostic' >&2
 exit {code}
 "#)).unwrap();
+        // A parallel test can fork during fs::write and hold the writable fd
+        // until exec, making Linux reject pandoc with ETXTBSY. Only the
+        // copy process opens the executable for writing.
+        let script = vault.0.join("pandoc");
+        let copy = Command::new("/bin/cp").arg(source).arg(&script).status().unwrap();
+        assert!(copy.success());
         fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(vault.0.join("typst"), "").unwrap();
         fs::set_permissions(vault.0.join("typst"), fs::Permissions::from_mode(0o700)).unwrap();
         let out = vault.command().env("TMPDIR", &tmp).env("PATH", &vault.0)
             .args(["--export", "note.md", "--format", "pdf"]).output().unwrap();
-        let pid = fs::read_to_string(vault.0.join("engine")).unwrap().trim().parse().unwrap();
+        let pid = fs::read_to_string(vault.0.join("engine"))
+            .unwrap_or_else(|e| panic!("reading engine PID: {e}, {out:?}")).trim().parse().unwrap();
         let survived = running(pid);
         if survived {
             unsafe { libc::kill(pid, libc::SIGKILL) };
