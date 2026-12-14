@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+mod support;
+
 struct Vault(PathBuf);
 
 impl Vault {
@@ -61,7 +63,7 @@ fn interrupted_pdf_reaps_pandoc_and_preserves_existing_output() {
     fs::write(vault.0.join("note.pdf"), "original\n").unwrap();
     for name in ["typst", "pandoc"] {
         let script = vault.0.join(name);
-        fs::write(&script, r#"#!/bin/sh
+        support::write_executable(&script, r#"#!/bin/sh
 /bin/sleep 30 &
 engine=$!
 printf '%s %s\n' "$$" "$engine" > pids.tmp
@@ -69,8 +71,7 @@ mv pids.tmp pids
 wait "$engine"
 while [ "$1" != --output ]; do shift; done
 echo converted > "$2"
-"#).unwrap();
-        fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
+"#);
     }
     let mut shoin = vault.command().env("PATH", vault.fixture_path())
         .args(["--export", "note.md", "--format", "pdf"])
@@ -164,15 +165,13 @@ fn export_refuses_a_destination_changed_during_conversion() {
             std::os::unix::fs::symlink("first.pdf", vault.0.join("target.pdf")).unwrap();
         }
         let script = vault.0.join("pandoc");
-        fs::write(&script, format!(r#"#!/bin/sh
+        support::write_executable(&script, &format!(r#"#!/bin/sh
 set -e
 {change}
 while [ "$1" != --output ]; do shift; done
 echo converted > "$2"
-"#)).unwrap();
-        fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(vault.0.join("typst"), "").unwrap();
-        fs::set_permissions(vault.0.join("typst"), fs::Permissions::from_mode(0o700)).unwrap();
+"#));
+        support::write_executable(vault.0.join("typst"), "");
         let out = vault.command().env("PATH", vault.fixture_path())
             .args(["--export", "note.md", "--format", "pdf"]).output().unwrap();
         assert!(!out.status.success(), "{name}: {out:?}");
@@ -224,8 +223,7 @@ fn interrupted_stdout_html_reaps_pandoc() {
     let vault = Vault::new("stdout-signal");
     fs::write(vault.0.join("note.md"), "Formula $x$.\n").unwrap();
     let script = vault.0.join("pandoc");
-    fs::write(&script, "#!/bin/sh\nprintf '%s\\n' \"$$\" > pid.tmp\nmv pid.tmp pid\nexec sleep 30\n").unwrap();
-    fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_executable(&script, "#!/bin/sh\nprintf '%s\\n' \"$$\" > pid.tmp\nmv pid.tmp pid\nexec sleep 30\n");
     let mut shoin = vault.command().env("PATH", vault.fixture_path())
         .args(["--export", "note.md", "--format", "html", "--stdout"])
         .stdout(Stdio::null()).spawn().unwrap();
@@ -264,20 +262,19 @@ fn early_pdf_exit_stops_the_layout_engine() {
         let tmp = vault.0.join("tmp");
         fs::create_dir(&tmp).unwrap();
         let script = vault.0.join("pandoc");
-        fs::write(&script, format!(r#"#!/bin/sh
+        support::write_executable(&script, &format!(r#"#!/bin/sh
 /bin/sleep 30 &
 echo "$!" > engine
 while [ "$1" != --output ]; do shift; done
 echo converted > "$2"
 echo 'fixture diagnostic' >&2
 exit {code}
-"#)).unwrap();
-        fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(vault.0.join("typst"), "").unwrap();
-        fs::set_permissions(vault.0.join("typst"), fs::Permissions::from_mode(0o700)).unwrap();
+"#));
+        support::write_executable(vault.0.join("typst"), "");
         let out = vault.command().env("TMPDIR", &tmp).env("PATH", &vault.0)
             .args(["--export", "note.md", "--format", "pdf"]).output().unwrap();
-        let pid = fs::read_to_string(vault.0.join("engine")).unwrap().trim().parse().unwrap();
+        let pid = fs::read_to_string(vault.0.join("engine"))
+            .unwrap_or_else(|e| panic!("reading engine PID: {e}, {out:?}")).trim().parse().unwrap();
         let survived = running(pid);
         if survived {
             unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -329,10 +326,8 @@ fn pdf_export_writes_to_dev_stdout() {
     let vault = Vault::new("dev-stdout");
     fs::write(vault.0.join("note.md"), "hello\n").unwrap();
     let script = vault.0.join("pandoc");
-    fs::write(&script, "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\necho converted > \"$2\"\n").unwrap();
-    fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(vault.0.join("typst"), "").unwrap();
-    fs::set_permissions(vault.0.join("typst"), fs::Permissions::from_mode(0o700)).unwrap();
+    support::write_executable(&script, "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\necho converted > \"$2\"\n");
+    support::write_executable(vault.0.join("typst"), "");
     std::os::unix::fs::symlink("/dev/stdout", vault.0.join("link")).unwrap();
     // `output()` gives the child a pipe for stdout, as `| lpr` would.
     for (format, dest) in [("pdf", "/dev/stdout"), ("txt", "/dev/stdout"), ("txt", "/dev/fd/1"), ("txt", "link")] {

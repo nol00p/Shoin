@@ -16,7 +16,6 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::Terminal;
-use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 /// A scratch directory holding the stub renderer, and an app with it as
@@ -59,8 +58,7 @@ fn fixture(body: &str, files: &[(&str, &str)], tweak: impl FnOnce(&mut Config)) 
     let dir = std::env::temp_dir().join(format!("shoin-mermaid-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let stub = dir.join("renderer");
-    std::fs::write(&stub, STUB).unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::test_support::write_executable(&stub, STUB);
     std::fs::write(dir.join("diagram.png"), crate::test_support::sized_png(480, 120)).unwrap();
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();

@@ -1,4 +1,9 @@
-//! Fixtures for tests that start with an in-memory document.
+//! Shared test fixtures.
+
+#[cfg(unix)]
+mod executable;
+#[cfg(unix)]
+pub(crate) use executable::write_executable;
 
 use crate::app::App;
 use crate::config::Config;

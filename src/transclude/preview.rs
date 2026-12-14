@@ -766,14 +766,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn diagram_preview_replaces_its_source_and_keeps_the_other_embed_rows() {
-        use std::os::unix::fs::PermissionsExt;
         use std::time::{Duration, Instant};
 
         let d = vault("diagram-render");
         let executable = d.join("renderer");
         let renderer_path = executable.to_str().unwrap();
-        std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' '  A --> B'\n").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::write_executable(&executable, "#!/bin/sh\nprintf '%s\\n' '  A --> B'\n");
         std::fs::write(
             d.join("frag.md"),
             "before\n\n```mermaid\nflowchart LR\nA --> B\n```\n\nafter\n",
