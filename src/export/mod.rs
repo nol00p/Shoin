@@ -1442,14 +1442,13 @@ mod tests {
         let renderer = script(
             &d,
             "renderer",
-            "#!/bin/sh\n[ -n \"$SHOIN_PROBE\" ] && exit 0\ncase $(cat) in *broken*) exit 1;; esac\ncat \"$(dirname \"$0\")/diagram.png\"\n",
+            "#!/bin/sh\ncase $(cat) in *broken*) exit 1;; esac\ncat \"$(dirname \"$0\")/diagram.png\"\n",
             true,
         );
         let pandoc = script(
             &d,
             "pandoc",
             r#"#!/bin/sh
-[ -n "$SHOIN_PROBE" ] && exit 0
 while [ "$#" -gt 1 ] && [ "$1" != --output ]; do shift; done
 dest=$2
 cat > "$dest.md"
@@ -1809,17 +1808,11 @@ printf '%%PDF-fake\n' > "$dest"
     fn script(dir: &Path, name: &str, body: &str, exec: bool) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join(name);
-        std::fs::write(&p, body).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 })).unwrap();
         if exec {
-            // Another test thread forking while the file was open for writing
-            // makes exec fail with "text file busy" for a moment.
-            for _ in 0..100 {
-                match std::process::Command::new(&p).env("SHOIN_PROBE", "1").status() {
-                    Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                    _ => break,
-                }
-            }
+            crate::test_support::write_executable(&p, body);
+        } else {
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
         p
     }
@@ -1830,7 +1823,7 @@ printf '%%PDF-fake\n' > "$dest"
     #[test]
     fn a_stalled_pandoc_times_out() {
         let d = vault("stall");
-        let tool = script(&d, "pandoc", "#!/bin/sh\n[ -n \"$SHOIN_PROBE\" ] && exit 0\nexec sleep 30\n", true);
+        let tool = script(&d, "pandoc", "#!/bin/sh\nexec sleep 30\n", true);
         let t = std::time::Instant::now();
         let got = mathml_with(&tool, &[formula("x", false)], std::time::Duration::from_millis(300));
         assert_eq!(got, Err("math left as TeX: pandoc timed out"));
@@ -1847,7 +1840,7 @@ printf '%%PDF-fake\n' > "$dest"
         let d = vault("fake");
         let log = d.join("log");
         let body = format!(
-            "#!/bin/sh\n[ -n \"$SHOIN_PROBE\" ] && exit 0\necho \"$*\" >> '{}'\n\
+            "#!/bin/sh\necho \"$*\" >> '{}'\n\
              case \"$1\" in --from=markdown) cat >/dev/null; echo '{{\"pandoc-api-version\":[1,23,1,2],\"meta\":{{}},\"blocks\":[]}}';;\n\
              *) grep -q '\"pandoc-api-version\":\\[1,23,1,2\\]' || exit 3; printf '<div id=\"shoin-math-0\">\\n<math>x</math>\\n</div>\\n';;\nesac\n",
             log.display()
@@ -1857,7 +1850,7 @@ printf '%%PDF-fake\n' > "$dest"
         assert_eq!(mathml_with(&tool, &[formula("x", false)], limit), Ok(vec![Some("<math>x</math>".into())]));
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "--from=markdown --to=json\n--from=json --to=html --mathml\n");
 
-        let broken = script(&d, "broken", "#!/bin/sh\n[ -n \"$SHOIN_PROBE\" ] && exit 0\nexit 1\n", true);
+        let broken = script(&d, "broken", "#!/bin/sh\nexit 1\n", true);
         assert_eq!(mathml_with(&broken, &[formula("x", false)], limit), Err("math left as TeX: pandoc failed"));
         assert_eq!(mathml_with(&d.join("missing"), &[formula("x", false)], limit), Err("math left as TeX: pandoc failed"));
         std::fs::remove_dir_all(&d).ok();
