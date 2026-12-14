@@ -86,6 +86,7 @@ impl App {
             }
             Some(_) => {
                 self.tree = None;
+                self.resize_panes(false);
                 return;
             }
             None => {}
@@ -96,6 +97,7 @@ impl App {
             tree.select_path(&path);
         }
         self.tree = Some(tree);
+        self.resize_panes(false);
     }
 
     /// `Ctrl-w` window commands, vim's own vocabulary: `v`/`s` split, `q`/`c`
@@ -133,12 +135,15 @@ impl App {
                 let sign = if matches!(key, '>' | '+') { 1 } else { -1 };
                 let delta = sign * step * self.window_count.max(1) as i32;
                 let area = self.pane_area();
-                if !self.layout.resize(area, self.focus_pane, vertical, delta) {
+                if self.layout.resize(area, self.focus_pane, vertical, delta) {
+                    self.resize_panes(false);
+                } else {
                     self.notify("no room that way", FlashKind::Info);
                 }
             }
             '=' => {
                 self.layout.equalize();
+                self.resize_panes(false);
                 self.touch_status();
             }
             'h' | 'j' | 'k' | 'l' => {
@@ -254,11 +259,13 @@ impl App {
         }
         if close {
             self.tree = None;
+            self.resize_panes(false);
         }
         if let Some(path) = to_open {
             if self.open_file(path) {
                 if self.config.tree.close_on_open {
                     self.tree = None;
+                    self.resize_panes(false);
                 } else if let Some(t) = self.tree.as_mut() {
                     t.focused = false; // hand focus back to the editor
                 }

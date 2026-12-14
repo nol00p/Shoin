@@ -17,9 +17,21 @@ impl App {
         self.layout.pane(self.focus_pane)
     }
 
+    pub(super) fn resize_panes(&self, terminal: bool) {
+        for (id, rect) in self.layout.geometry(self.pane_area()).panes {
+            if let Some(pane) = self.layout.pane(id) {
+                frame::resize_eof(self, pane, rect, terminal);
+            }
+        }
+    }
+
     pub(super) fn restore_margin(&self, id: PaneId) {
         if let Some(pane) = self.layout.pane(id) {
-            pane.scroll.set(pane.scroll.get());
+            let mut top = pane.scroll.top.get();
+            if let Some(eof) = &mut top.eof {
+                eof.explicit = false;
+                pane.scroll.top.set(top);
+            }
         }
     }
 
@@ -73,6 +85,7 @@ impl App {
                 self.reading.insert(id, top);
             }
             self.focus_pane = id;
+            self.resize_panes(false);
             self.touch_status();
         }
     }
@@ -95,6 +108,7 @@ impl App {
         self.layout.close(gone);
         self.drop_folds_of_closed_panes();
         self.focus_pane = next.unwrap_or_else(|| self.layout.ids()[0]);
+        self.resize_panes(false);
         self.sync_after_input();
         self.touch_status();
         true
@@ -106,6 +120,7 @@ impl App {
             return;
         };
         self.layout = Node::Leaf(pane);
+        self.resize_panes(false);
         self.drop_folds_of_closed_panes();
         self.touch_status();
     }

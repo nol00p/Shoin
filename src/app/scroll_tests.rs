@@ -473,10 +473,10 @@ fn scroll_to_last_line() {
         assert_eq!(app.buffer.cursor.col, 3);
         feed(&mut app, "k");
         draw(&mut app);
-        assert_eq!(rows(&app), (45, 48));
+        assert_eq!(rows(&app), (40, 48));
         feed(&mut app, "G");
         draw(&mut app);
-        assert_eq!(rows(&app), (45, 49));
+        assert_eq!(rows(&app), (40, 49));
     }
 }
 
@@ -595,7 +595,7 @@ fn eof_after_leaving_and_returning_before_a_frame() {
     let mut app = at_eof("");
     feed(&mut app, "kj");
     draw(&mut app);
-    assert_eq!(rows(&app), (46, 49));
+    assert_eq!(rows(&app), (45, 49));
 }
 
 #[test]
@@ -706,4 +706,171 @@ fn eof_context_fold_round_trip() {
     assert!(app.folds().is_empty());
     draw(&mut app);
     assert_eq!(rows(&app), (before - 3, before));
+}
+
+#[test]
+fn eof_landing_after_resize() {
+    for change in ["resize", "width", "split", "height", "equalize", "close", "only"] {
+        for redraw in [false, true] {
+            let mut app = app_sized(&lines("line", 50), W, 15);
+            draw(&mut app);
+            for _ in 0..18 {
+                wheel(&mut app, false);
+            }
+            assert_eq!(rows(&app), (49, 49));
+            feed(&mut app, "gg");
+            draw(&mut app);
+            assert_eq!(window(&app).0, 10);
+            if change == "resize" {
+                app.absorb(CtEvent::Resize(W, 17));
+                assert_eq!(window(&app).0, 12);
+            } else if change == "width" {
+                app.absorb(CtEvent::Resize(W / 2, 15));
+            } else {
+                app.split_pane(false);
+                if matches!(change, "height" | "equalize") {
+                    app.window_command('+');
+                }
+                match change {
+                    "equalize" => app.window_command('='),
+                    "close" => assert!(app.close_pane()),
+                    "only" => app.only_pane(),
+                    _ => {}
+                }
+            }
+            let height = window(&app).0;
+            if redraw {
+                draw(&mut app);
+            }
+            feed(&mut app, "G");
+            draw(&mut app);
+            assert_eq!(rows(&app), (50 - height, 49), "{change}, redraw={redraw}");
+        }
+    }
+}
+
+/// One-based top lines captured with nvim --clean, scrolloff=3.
+/// Each action starts with line 50 alone at the top.
+#[test]
+fn leaving_eof_as_neovim() {
+    let mut mismatches = vec![];
+    for (action, short, tall) in [
+        ("k", 41, 46), ("kj", 41, 46), ("j", 50, 50), ("G", 50, 50),
+        ("gg", 1, 1), ("ggG", 41, 16), ("gg redraw G", 41, 16), ("?30\r", 26, 13), ("?45\r", 41, 42),
+        ("dd", 40, 46), ("undo dd", 41, 46), ("ix", 47, 47),
+        ("Ctrl-y", 49, 49), ("Ctrl-y k", 46, 46), ("wheel up", 47, 47),
+        ("12k", 34, 35), ("13k", 33, 16),
+    ] {
+        for (height, want) in [(10, short), (35, tall)] {
+            let text: String = (1..=50).map(|i| format!("line {i}\n")).collect();
+            let mut app = app_sized(&text, W, height + 5);
+            draw(&mut app);
+            for _ in 0..18 {
+                wheel(&mut app, false);
+            }
+            assert_eq!(rows(&app), (49, 49));
+            match action {
+                "gg redraw G" => {
+                    feed(&mut app, "gg");
+                    draw(&mut app);
+                    assert_eq!(rows(&app), (0, 0));
+                    feed(&mut app, "G");
+                }
+                "undo dd" => {
+                    feed(&mut app, "dd");
+                    draw(&mut app);
+                    feed(&mut app, "u");
+                }
+                "wheel up" => { wheel(&mut app, true); }
+                "Ctrl-y" | "Ctrl-y k" => {
+                    app.absorb(CtEvent::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)));
+                    draw(&mut app);
+                    if action.ends_with('k') {
+                        feed(&mut app, "k");
+                    }
+                }
+                keys => feed(&mut app, keys),
+            }
+            draw(&mut app);
+            let got = rows(&app).0 + 1;
+            if got != want {
+                mismatches.push((action, height, got, want));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "(action, height, got, want): {mismatches:?}");
+}
+
+#[test]
+fn eof_refill_counts_screen_rows() {
+    for reveal in ["insert", "cursor"] {
+        for tail in [paragraph("word", 4), tall_math(30)] {
+            for height in [10, 11, 12, 35] {
+                let mut app = app_sized(&format!("{}{tail}", lines("line", 50)), W, height + 5);
+                app.config.layout.reveal = reveal.into();
+                draw(&mut app);
+                for _ in 0..30 {
+                    wheel(&mut app, false);
+                }
+                let (top, cursor) = rows(&app);
+                assert_eq!(top, cursor);
+                feed(&mut app, "k");
+                draw(&mut app);
+                let (after, row) = rows(&app);
+                let end = app.cache.borrow().line_rows(app.buffer.last_line()).1 + 1;
+                let want = if height <= 11 { end - usize::from(height) } else { row - 3 };
+                assert_eq!(after, want, "{reveal}, height {height}, {top} -> {row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_scroll_back_to_last_line() {
+    let mut app = app_sized(&lines("line", 50), W, 15);
+    draw(&mut app);
+    feed(&mut app, "G");
+    draw(&mut app);
+    assert_eq!(rows(&app), (43, 49));
+    app.absorb(CtEvent::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)));
+    draw(&mut app);
+    assert_eq!(rows(&app), (42, 48));
+    feed(&mut app, "G");
+    draw(&mut app);
+    assert_eq!(rows(&app), (43, 49));
+}
+
+/// Outside the borrowed top margin, main keeps the old top between
+/// the two scroll_off bounds, even if the window shows filler.
+#[test]
+fn ordinary_scroll_matches_margin_rule() {
+    let mut seed = 229_u32;
+    for height in [10, 15, 35] {
+        let mut app = app_sized(&lines("line", 50), W, height + 5);
+        draw(&mut app);
+        let (h, pad) = window(&app);
+        let mut top = 0usize;
+        for step in 0..250 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let action = (seed >> 16) % 10;
+            match action {
+                0..=2 => {
+                    let down = action == 0 && top + 1 + pad <= 49;
+                    top = if down { top + 1 } else { top.saturating_sub(1) };
+                    let key = KeyCode::Char(if down { 'e' } else { 'y' });
+                    app.absorb(CtEvent::Key(KeyEvent::new(key, KeyModifiers::CONTROL)));
+                }
+                3 | 4 => {
+                    let down = action == 3 && top + 3 + pad <= 49;
+                    top = if down { top + 3 } else { top.saturating_sub(3) };
+                    wheel(&mut app, !down);
+                }
+                i => feed(&mut app, ["G", "gg", "k", "j", "5k"][i as usize - 5]),
+            }
+            draw(&mut app);
+            let (got, row) = rows(&app);
+            top = top.min(row.saturating_sub(pad)).max((row + pad + 1).saturating_sub(h));
+            assert_eq!(got, top, "height {h}, step {step}, action {action}");
+        }
+    }
 }
