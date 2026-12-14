@@ -266,6 +266,69 @@ pub fn pane_area(app: &App, area: Rect) -> Rect {
     }
 }
 
+struct PaneView {
+    cursor: Cursor,
+    cursor_row: usize,
+    cursor_offset: usize,
+    shown_row: usize,
+    preview_width: u16,
+}
+
+/// Index the pane and locate its cursor in the same rows for resize and draw.
+fn sync_pane(
+    app: &App, pane: &crate::render::pane::Pane, rect: Rect, lay: &Layout,
+    cache: &mut RenderCache, picture_rows: Option<u16>,
+) -> PaneView {
+    let picture_rows = picture_rows.unwrap_or_else(|| rect.height.saturating_sub(2).min(lay.height));
+    let preview_width = lay.measure.min(rect.width.saturating_sub(lay.margin_left));
+    let preview_size = ratatui::layout::Size::new(preview_width, picture_rows);
+    let doc = &app.docs[pane.doc];
+    let focused = pane.id == app.focus_pane;
+    cache.sync_doc(app, doc, pane.id, lay.measure, preview_size);
+
+    // The focused pane follows the document's live cursor; every other pane
+    // anchors on its OWN, clamped — an edit in another pane can have moved the
+    // text out from under a saved position.
+    let cursor = if focused {
+        doc.buffer.cursor
+    } else {
+        let line = pane.cursor.line.min(doc.buffer.line_count().saturating_sub(1));
+        Cursor::new(line, pane.cursor.col.min(doc.buffer.line_len(line)))
+    };
+    let (cursor_row, cursor_offset) = cache.locate(cursor.line, cursor.col);
+    // An unfocused pane draws every line rendered, so the drawn row its
+    // cursor was left on still stands.
+    let shown_row = if focused || app.view {
+        view_row(app, cache, cursor, cursor_row, app.reading_top(pane.id))
+    } else {
+        kept_drawn_row(cache, cursor, app.reading_top(pane.id)).unwrap_or(cursor_row)
+    };
+    PaneView { cursor, cursor_row, cursor_offset, shown_row, preview_width }
+}
+
+/// Resize ends an explicit scroll, but gg's return to EOF still fills
+/// the new window. Settle that landing before another key can use it.
+pub(crate) fn resize_eof(app: &App, pane: &crate::render::pane::Pane, rect: Rect, terminal: bool) {
+    let Some(eof) = pane.scroll.top.get().eof else { return };
+    let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    // A terminal resize ends even a scroll within unchanged text margins.
+    if !terminal && eof.height == lay.height && eof.measure == lay.measure {
+        return;
+    }
+    let doc = &app.docs[pane.doc];
+    let mut cache = doc.cache.borrow_mut();
+    let PaneView { cursor, shown_row: row, .. } = sync_pane(app, pane, rect, &lay, &mut cache, None);
+    let mut previous = anchored_top(app, &cache, pane);
+    if let Some(landing) = &mut previous.eof {
+        landing.explicit = false;
+        landing.height = lay.height;
+        landing.measure = lay.measure;
+        landing.rows = cache.total_rows();
+    }
+    let top = pane_top(app, &cache, &lay, doc, cursor.line, row, previous);
+    remember_top(app, &cache, pane, top);
+}
+
 /// Draw one pane, returning where the caret goes if this is the focused one.
 ///
 /// Concealment (build-order step 6). Each source line is turned into its
@@ -309,28 +372,8 @@ fn render_pane(
     lay.number_gutter = number_gutter_width(numbers, doc.buffer.line_count(), lay.margin_left);
 
     let mut cache = doc.cache.borrow_mut();
-    let picture_rows = picture_rows.unwrap_or_else(|| rect.height.saturating_sub(2).min(lay.height));
-    let preview_width = lay.measure.min(rect.width.saturating_sub(lay.margin_left));
-    let preview_size = ratatui::layout::Size::new(preview_width, picture_rows);
-    cache.sync_doc(app, doc, pane.id, lay.measure, preview_size);
-
-    // The focused pane follows the document's live cursor; every other pane
-    // anchors on its OWN, clamped — an edit in another pane can have moved the
-    // text out from under a saved position.
-    let cursor = if focused {
-        doc.buffer.cursor
-    } else {
-        let line = pane.cursor.line.min(doc.buffer.line_count().saturating_sub(1));
-        Cursor::new(line, pane.cursor.col.min(doc.buffer.line_len(line)))
-    };
-    let (cursor_row, cursor_offset) = cache.locate(cursor.line, cursor.col);
-    // An unfocused pane draws every line rendered, so the drawn row its
-    // cursor was left on still stands.
-    let shown_row = if focused || app.view {
-        view_row(app, &cache, cursor, cursor_row, app.reading_top(pane.id))
-    } else {
-        kept_drawn_row(&cache, cursor, app.reading_top(pane.id)).unwrap_or(cursor_row)
-    };
+    let PaneView { cursor, cursor_row, cursor_offset, shown_row, preview_width } =
+        sync_pane(app, pane, rect, &lay, &mut cache, picture_rows);
     let scroll = pane_top(app, &cache, &lay, doc, cursor.line, shown_row, anchored_top(app, &cache, pane));
     let top = scroll.row;
     // Persist the computed top, not just the value this frame drew: without

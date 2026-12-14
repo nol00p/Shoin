@@ -708,6 +708,47 @@ fn eof_context_fold_round_trip() {
     assert_eq!(rows(&app), (before - 3, before));
 }
 
+#[test]
+fn eof_landing_after_resize() {
+    for change in ["resize", "width", "split", "height", "equalize", "close", "only"] {
+        for redraw in [false, true] {
+            let mut app = app_sized(&lines("line", 50), W, 15);
+            draw(&mut app);
+            for _ in 0..18 {
+                wheel(&mut app, false);
+            }
+            assert_eq!(rows(&app), (49, 49));
+            feed(&mut app, "gg");
+            draw(&mut app);
+            assert_eq!(window(&app).0, 10);
+            if change == "resize" {
+                app.absorb(CtEvent::Resize(W, 17));
+                assert_eq!(window(&app).0, 12);
+            } else if change == "width" {
+                app.absorb(CtEvent::Resize(W / 2, 15));
+            } else {
+                app.split_pane(false);
+                if matches!(change, "height" | "equalize") {
+                    app.window_command('+');
+                }
+                match change {
+                    "equalize" => app.window_command('='),
+                    "close" => assert!(app.close_pane()),
+                    "only" => app.only_pane(),
+                    _ => {}
+                }
+            }
+            let height = window(&app).0;
+            if redraw {
+                draw(&mut app);
+            }
+            feed(&mut app, "G");
+            draw(&mut app);
+            assert_eq!(rows(&app), (50 - height, 49), "{change}, redraw={redraw}");
+        }
+    }
+}
+
 /// One-based top lines captured with nvim --clean, scrolloff=3.
 /// Each action starts with line 50 alone at the top.
 #[test]

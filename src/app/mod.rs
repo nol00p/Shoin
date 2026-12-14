@@ -1401,10 +1401,8 @@ impl App {
                 self.needs_redraw = true;
             }
             CtEvent::Resize(w, h) => {
-                for id in self.layout.ids() {
-                    self.restore_margin(id);
-                }
                 self.term_size = (w, h);
+                self.resize_panes(true);
                 self.needs_redraw = true;
             }
             // Coming back to the terminal is exactly when a file is most likely
