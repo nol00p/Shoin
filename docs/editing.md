@@ -235,6 +235,13 @@ middle or the bottom of the pane. The cursor stays where it is.
   set. Moving along that line or searching within it keeps it on top.
   A wrapped last line starts at its first row if it fits. A drawn
   block scrolls to its last row.
+- Moving up or editing restores the top margin. If that takes at least
+  half the pane height (rounded down) minus one row, with a minimum of
+  two rows, Shoin centers the cursor as Neovim does. Near the end of
+  the file it fills the remaining space with text from above. Smaller
+  moves restore just the missing rows. With `scroll_off` set to 3 and
+  the last line on top, `k` fills a ten-row pane and scrolls back four
+  rows in a taller pane of twelve rows or more.
 - `zt` and `zb` keep `scroll_off` lines between the cursor's line and the
   edge, as vim's do. A wrapped line is placed whole. In typewriter and
   read-only mode the cursor sets the view, so they do nothing.

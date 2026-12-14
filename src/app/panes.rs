@@ -19,7 +19,11 @@ impl App {
 
     pub(super) fn restore_margin(&self, id: PaneId) {
         if let Some(pane) = self.layout.pane(id) {
-            pane.scroll.set(pane.scroll.get());
+            let mut top = pane.scroll.top.get();
+            if let Some(eof) = &mut top.eof {
+                eof.explicit = false;
+                pane.scroll.top.set(top);
+            }
         }
     }
 

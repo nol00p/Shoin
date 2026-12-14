@@ -43,6 +43,9 @@ pub struct ScrollTop {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EofScroll {
+    /// Only the original explicit scroll may suppress the top margin.
+    /// After moving, keep track of the last screenful for G, j and undo.
+    pub explicit: bool,
     pub line: usize,
     pub doc: u64,
     pub revision: u64,
@@ -57,6 +60,7 @@ pub struct Scroll {
 }
 
 impl Scroll {
+    #[cfg(test)]
     pub fn get(&self) -> usize {
         self.top.get().row
     }

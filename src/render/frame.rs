@@ -338,16 +338,7 @@ fn render_pane(
     // zone" check always sees a stale baseline and re-derives from scratch
     // every frame, which reads as the viewport jumping around on navigation
     // instead of scrolling smoothly.
-    pane.scroll.top.set(scroll);
-    // And where it is in the text, for the next frame to find it again.
-    let anchor = (!app.view).then(|| anchor_at(&cache, top)).flatten();
-    match anchor {
-        Some(at) => {
-            let span = cache.line_span(at.cursor.line);
-            app.scroll_anchors.borrow_mut().insert(pane.id, ScrollAnchor { row: top, doc: pane.doc, at, span })
-        }
-        None => app.scroll_anchors.borrow_mut().remove(&pane.id),
-    };
+    remember_top(app, &cache, pane, scroll);
     cache.request_mermaid(app, doc, top..top + usize::from(lay.height), mermaid_limit);
 
     let text_area = Rect {
@@ -1724,6 +1715,7 @@ fn focused_top(app: &App, cache: &RenderCache, lay: &Layout) -> usize {
 
 fn scroll_context(doc: &crate::app::BufferState, cache: &RenderCache, lay: &Layout, line: usize) -> EofScroll {
     EofScroll {
+        explicit: true,
         line,
         doc: doc.id,
         revision: doc.buffer.revision,
@@ -1733,21 +1725,72 @@ fn scroll_context(doc: &crate::app::BufferState, cache: &RenderCache, lay: &Layo
     }
 }
 
+fn remember_top(app: &App, cache: &RenderCache, pane: &crate::render::pane::Pane, scroll: ScrollTop) {
+    let top = scroll.row;
+    pane.scroll.top.set(scroll);
+    // And where it is in the text, for the next frame to find it again.
+    let anchor = (!app.view).then(|| anchor_at(cache, top)).flatten();
+    match anchor {
+        Some(at) => {
+            let span = cache.line_span(at.cursor.line);
+            app.scroll_anchors.borrow_mut().insert(pane.id, ScrollAnchor { row: top, doc: pane.doc, at, span })
+        }
+        None => app.scroll_anchors.borrow_mut().remove(&pane.id),
+    };
+}
+
+/// Settle the EOF view in the rows this input will draw, even when
+/// another key arrives before the next frame.
+pub(crate) fn settle_eof(app: &App, area: Rect) {
+    let Some(rect) = focused_rect(app, area) else { return };
+    let Some(pane) = app.layout.pane(app.focus_pane) else { return };
+    let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    let mut cache = app.cache.borrow_mut();
+    cache.sync(app, lay.measure);
+    let cursor = app.buffer.cursor;
+    let row = shown_cursor_row(app, &cache, cursor);
+    let previous = anchored_top(app, &cache, pane);
+    let mut top = pane_top(app, &cache, &lay, app, cursor.line, row, previous);
+    // Keep the bottom margin relaxed through the rest of the batch
+    // (ggG). Drawing a frame away from EOF ends that adjustment.
+    if top.eof.is_none() && !app.view && !app.config.layout.typewriter {
+        top.eof = previous.eof.map(|e| EofScroll { explicit: false, ..e });
+    }
+    if top != pane.scroll.top.get() {
+        remember_top(app, &cache, pane, top);
+    }
+}
+
 /// Only the unchanged top of an explicit scroll may borrow the margin.
 fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, doc: &crate::app::BufferState, line: usize, row: usize, previous: ScrollTop) -> ScrollTop {
     let last_line = doc.buffer.last_line();
     let top = scroll_offset(row, scroll_end(app, last_line, cache), lay, &app.config.layout,
         app.config.editor.scroll_off, previous.row, app.view);
-    if !app.view && !app.config.layout.typewriter && top <= previous.row
-        && previous.eof == Some(scroll_context(doc, cache, lay, line))
-    {
-        // Insert can reach a trailing empty line. Merely entering it
-        // does not move the cursor or the text the scroll put on top.
-        if previous.row <= row {
-            return previous;
-        }
+    if app.view || app.config.layout.typewriter || previous.eof.is_none_or(|e| e.doc != doc.id) {
+        return ScrollTop { row: top, eof: None };
     }
-    ScrollTop { row: top, eof: None }
+    let context = scroll_context(doc, cache, lay, line);
+    if previous.eof == Some(context) && top <= previous.row && previous.row <= row {
+        return previous;
+    }
+
+    // Neovim's update_topline compares the missing margin with just
+    // under half a window. A larger move centers the cursor, taking
+    // extra rows from above when there isn't enough text below it.
+    let height = usize::from(lay.height).max(1);
+    let pad = usize::from(app.config.editor.scroll_off).min((height - 1) / 2);
+    let threshold = (height / 2).saturating_sub(1).max(2);
+    let end = (cache.line_rows(last_line).1 + 1).max(row + 1);
+    let full = end.saturating_sub(height);
+    let top = if (previous.row + pad).saturating_sub(row) >= threshold {
+        row.saturating_sub((height - 1) / 2).min(full)
+    } else {
+        // Returning to the last line after a refill must not push
+        // text off the top just to make room for a bottom margin.
+        top.min(previous.row.max(full))
+    };
+    let eof = (top >= full && top > 0).then_some(EofScroll { explicit: false, ..context });
+    ScrollTop { row: top, eof }
 }
 
 fn last_reachable(app: &App, cache: &RenderCache, last_line: usize) -> usize {
@@ -1781,13 +1824,18 @@ struct Window {
     pad: usize,
     /// The last row the view can start at.
     last_top: usize,
+    end: usize,
     context: EofScroll,
     total: usize,
 }
 
 impl Window {
     fn scroll(&self, row: usize, cursor: Cursor) -> ScrollTop {
-        ScrollTop { row, eof: (row + self.pad > self.last_top).then_some(EofScroll { line: cursor.line, ..self.context }) }
+        let borrowed = row + self.pad > self.last_top;
+        let eof = (borrowed || row + self.height > self.end).then_some(EofScroll {
+            explicit: borrowed, line: cursor.line, ..self.context
+        });
+        ScrollTop { row, eof }
     }
 
     fn of(app: &App, cache: &RenderCache, lay: &Layout) -> Window {
@@ -1795,7 +1843,9 @@ impl Window {
         let height = (lay.height as usize).max(1);
         let pad = (app.config.editor.scroll_off as usize).min(height.saturating_sub(1) / 2);
         let last_top = scroll_limit(app, cache, app.buffer.last_line(), height);
-        Window { height, pad, last_top, total, context: scroll_context(app, cache, lay, app.buffer.cursor.line) }
+        let end = last_reachable(app, cache, app.buffer.last_line()) + 1;
+        let context = scroll_context(app, cache, lay, app.buffer.cursor.line);
+        Window { height, pad, last_top, total, end, context }
     }
 }
 
@@ -2068,7 +2118,7 @@ fn anchored_top(app: &App, cache: &RenderCache, pane: &crate::render::pane::Pane
     };
     let line = at.line;
     if cache.entry(line).is_none() {
-        return ScrollTop { row, eof: None }; // the text under it is gone
+        return previous; // keep the distance to the deleted top
     }
     let span = cache.line_span(line);
     // Its line starts on the same row and takes as many as it did: the
@@ -2083,7 +2133,7 @@ fn anchored_top(app: &App, cache: &RenderCache, pane: &crate::render::pane::Pane
     } else {
         kept_row(cache, at).unwrap_or(row)
     };
-    ScrollTop { row, eof: None }
+    ScrollTop { row, eof: previous.eof.map(|e| EofScroll { explicit: false, ..e }) }
 }
 
 /// Where a pane's view started in the last frame drawn of it

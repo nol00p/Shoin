@@ -1500,13 +1500,6 @@ impl App {
         }
         self.keep_cursor_out_of_folds();
         self.settle_search_landing();
-        // Several inputs can arrive before a frame. Leaving the line
-        // ends the exception even if the next key comes straight back.
-        if self.focused_pane().and_then(|p| p.scroll.top.get().eof)
-            .is_some_and(|e| e.line != self.buffer.cursor.line)
-        {
-            self.restore_margin(self.focus_pane);
-        }
         // `active_set` reads the block kinds, which an edit has just left
         // behind the text. Brought up to date here (a no-op at an unchanged
         // revision) rather than only before the next frame.
@@ -1541,6 +1534,10 @@ impl App {
             self.drag_extent = false;
         }
         self.active = self.active_set(self.anchor);
+        // A batched kj must start j from the view k left behind.
+        if self.focused_pane().is_some_and(|p| p.scroll.top.get().eof.is_some()) {
+            frame::settle_eof(self, Rect::new(0, 0, self.term_size.0, self.term_size.1));
+        }
         // The focused pane remembers where it is, so leaving and coming back
         // lands in the same place even if another pane moved the document's
         // live cursor meanwhile.
