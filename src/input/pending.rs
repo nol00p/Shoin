@@ -470,10 +470,11 @@ impl Pending {
 
     /// Package the pending state into a command and clear it.
     fn emit(&mut self, action: Action) -> Resolution {
+        let counted = self.count.is_some() || self.op_count.is_some();
         let count = self.take_count();
         let register = self.register;
         self.reset();
-        Resolution::Command(Command::new(action, count, register))
+        Resolution::Command(Command { counted, ..Command::new(action, count, register) })
     }
 
     /// Consume the pending count(s), defaulting to 1. An operator count and a

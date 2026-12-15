@@ -177,6 +177,15 @@ has sections and lists to try it on.
 `zt`, `zz` and `zb` scroll the page so the cursor's line is at the top, the
 middle or the bottom of the pane. The cursor stays where it is.
 
+`Ctrl-d` and `Ctrl-u` scroll half the pane and move the cursor the same
+number of rows, so it stays on its screen row. A count sets how many rows
+they move, then and for every `Ctrl-d` and `Ctrl-u` after it in that pane.
+`Ctrl-f` and `Ctrl-b` scroll a page, keeping two lines of the last page in
+view, and put the cursor at the top or the bottom of the new one. `H`, `M`
+and `L` go to the top, middle or bottom line of the pane without scrolling.
+All of them then keep `scroll_off` lines between the cursor and the edge
+of the pane, as Neovim does.
+
 ## Details
 
 - In a pattern, `.` matches a character, `[abc]` matches a character from
@@ -257,6 +266,25 @@ middle or the bottom of the pane. The cursor stays where it is.
 - `zt` and `zb` keep `scroll_off` lines between the cursor's line and the
   edge, as vim's do. A wrapped line is placed whole. In typewriter and
   read-only mode the cursor sets the view, so they do nothing.
+- `Ctrl-d` stops scrolling when the last line reaches the bottom of the
+  pane, then moves only the cursor, down to the last line. `Ctrl-u` stops
+  at the first line the same way. With nothing left to move, they do
+  nothing. Resizing the terminal sets the `Ctrl-d` amount back to half the
+  pane.
+- `Ctrl-f` can scroll until the last line is at the top. In a ten-row
+  pane with `scroll_off` set to 3, `Ctrl-f` from the start shows lines 9
+  to 18 with the cursor on line 12, and `Ctrl-d` shows lines 6 to 15 with
+  the cursor on line 9.
+- `H` at the top of the file goes to the first line, since there are no
+  lines above it to keep. Lower down it lands `scroll_off` lines below
+  the top. `3H` and `3L` count lines from the top or the bottom. Under an
+  operator, `dH` and `yL` reach the top or bottom line itself. `Ctrl-d`,
+  `Ctrl-u`, `Ctrl-f` and `Ctrl-b` don't work with an operator.
+- The page keys scroll by screen rows. A wrapped line, a laid-out block's
+  row and a fold count as their rows on screen. When a page would start
+  partway through a wrapped line, the whole line is shown. In typewriter
+  mode the page keys move the cursor and the view follows it. In
+  read-only mode they scroll the view.
 - A folded line that fills the text width has its ` … N lines` cut off at
   the edge of the page.
 - A command repeats at most 99,999 times, however many digits you type. A

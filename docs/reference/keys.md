@@ -20,9 +20,9 @@ In Normal and Visual mode. Motions take a count, such as `3w`.
 | `f` `t` `F` `T` | find / till the next character you type, forward / backward (`Tab` finds a tab) |
 | `;` `,` | repeat / reverse the last `f` or `t` |
 | `*` `#` | search for the word under the cursor forward / backward |
-| `H` `M` `L` | top / middle / bottom of the visible screen |
-| `Ctrl-d` `Ctrl-u` | half a page down / up |
-| `Ctrl-f` `Ctrl-b` | a full page down / up |
+| `H` `M` `L` | top / middle / bottom of the visible screen (`3H`: the third line from the top) |
+| `Ctrl-d` `Ctrl-u` | scroll half a page down / up, the cursor with it (`5Ctrl-d`: 5 rows, and from then on) |
+| `Ctrl-f` `Ctrl-b` | scroll a page down / up, keeping two lines of the last (`2Ctrl-f`: two pages) |
 | `Ctrl-e` `Ctrl-y` | scroll the page a line down / up; the cursor stays put until it would leave the screen |
 | `zt` `zz` `zb` | scroll the cursor's line to the top / middle / bottom of the pane |
 

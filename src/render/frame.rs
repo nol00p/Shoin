@@ -1801,22 +1801,6 @@ fn remember_top(app: &App, cache: &RenderCache, pane: &crate::render::pane::Pane
     };
 }
 
-/// Page and screen motions keep their own placement. Move only enough
-/// to restore the margin, even when the motion spans a whole screen.
-pub(crate) fn place_screen_motion(app: &App, area: Rect) {
-    let Some(rect) = focused_rect(app, area) else { return };
-    let Some(pane) = app.layout.pane(app.focus_pane) else { return };
-    let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
-    let mut cache = app.cache.borrow_mut();
-    cache.sync(app, lay.measure);
-    let cursor = app.buffer.cursor;
-    let row = shown_cursor_row(app, &cache, cursor);
-    let previous = anchored_top(app, &cache, pane);
-    let top = scroll_offset(row, cache.total_rows(), &lay, &app.config.layout,
-        app.config.editor.scroll_off, previous.row, false);
-    remember_top(app, &cache, pane, Window::of(app, &cache, &lay).scroll(top, cursor), row, lay.height);
-}
-
 /// Settle the view in the rows this input will draw, even when
 /// another key arrives before the next frame.
 pub(crate) fn settle_view(app: &App, area: Rect) {
@@ -2111,7 +2095,6 @@ impl Window {
 fn carried_cursor(
     app: &App, cache: &RenderCache, window: &Window, top: usize, cursor_row: usize,
 ) -> Option<(Cursor, Option<ReadingTop>)> {
-    let cfg = &app.config;
     let cursor = app.buffer.cursor;
     let Window { height, pad, total, .. } = *window;
     let lo = if top == 0 { 0 } else { (top + pad).min(window.last_top) };
@@ -2131,6 +2114,16 @@ fn carried_cursor(
             _ => break,
         }
     }
+    cursor_on_row(app, cache, row, hi)
+}
+
+/// The cursor put on `row`: kept on it when it is a drawn block's row the
+/// cursor line shows drawn, at the goal on a line's first row, and at the
+/// start of a later row of a wrapped line. `hi` is the last row shown: a
+/// goal past it on the same line stops at the end of that row.
+fn cursor_on_row(app: &App, cache: &RenderCache, row: usize, hi: usize) -> Option<(Cursor, Option<ReadingTop>)> {
+    let cfg = &app.config;
+    let cursor = app.buffer.cursor;
     let tw = cfg.editor.tab_width;
     if !app.view && app.cursor_line_rendered() {
         if let Some(top) = drawn_top(cache, row, tw) {
@@ -2574,6 +2567,460 @@ pub(crate) fn drawn_screen_row(
     };
     let top = drawn_top(&cache, row, cfg.editor.tab_width)?;
     Some((top.cursor, top))
+}
+
+/// `Ctrl-d` `Ctrl-u` `Ctrl-f` `Ctrl-b` `H` `M` `L` outside typewriter and
+/// read-only mode, as Neovim 0.11's `pagescroll` and `nv_scroll` make them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageMotion {
+    /// `Ctrl-d` `Ctrl-u`: the view and the cursor move `rows` screen rows
+    /// (Neovim's 'scroll').
+    Half { down: bool, rows: usize },
+    /// `Ctrl-f` `Ctrl-b`: `count` pages, two lines kept from the last.
+    Page { down: bool, count: usize },
+    /// `H` and `L` with their count, and `M`.
+    Top(usize),
+    Middle,
+    Bottom(usize),
+}
+
+/// Where a page or screen motion leaves the cursor. The view is already
+/// set when it is returned.
+pub(crate) struct PageLanding {
+    pub cursor: Cursor,
+    pub kept: Option<ReadingTop>,
+    /// The source line of the row it went to, which an operator takes.
+    pub line: usize,
+}
+
+/// The rows of a pane as Neovim's page motions count them. A unit is one
+/// of its lines: a line's rows (a wrapped line whole while it fits the
+/// pane), a drawn block's row, or a row of a line taller than the pane.
+/// Line spacing belongs to the line above it.
+struct Units<'a> {
+    cache: &'a RenderCache,
+    height: usize,
+    /// One past the last row of text.
+    end: usize,
+}
+
+impl Units<'_> {
+    fn of(&self, row: usize) -> Range<usize> {
+        let mut row = row.min(self.end.saturating_sub(1));
+        while row > 0 && self.cache.row(row).is_some_and(|r| r.is_spacer()) {
+            row -= 1;
+        }
+        let span = Placement { cache: self.cache, height: self.height, end: self.end, pad: 0 }.span(row);
+        let mut end = span.end;
+        while end < self.end && self.cache.row(end).is_some_and(|r| r.is_spacer()) {
+            end += 1;
+        }
+        span.start..end.clamp(span.start + 1, self.end.max(span.start + 1))
+    }
+
+    fn rows(&self, unit: usize) -> usize {
+        self.of(unit).len()
+    }
+
+    fn next(&self, unit: usize) -> Option<usize> {
+        Some(self.of(unit).end).filter(|&next| next < self.end)
+    }
+
+    fn prev(&self, unit: usize) -> Option<usize> {
+        unit.checked_sub(1).map(|row| self.of(row).start)
+    }
+
+    /// `n` units on from `unit`, or `end` when there are not that many.
+    fn advance(&self, mut unit: usize, n: usize) -> usize {
+        for _ in 0..n {
+            match self.next(unit) {
+                Some(next) => unit = next,
+                None => return self.end,
+            }
+        }
+        unit
+    }
+
+    /// `n` units back from `unit`, or the first.
+    fn retreat(&self, mut unit: usize, n: usize) -> usize {
+        for _ in 0..n {
+            match self.prev(unit) {
+                Some(prev) => unit = prev,
+                None => break,
+            }
+        }
+        unit
+    }
+
+    /// The first unit not wholly shown in a view from `top` (Neovim's
+    /// `w_botline`), or `end` when the last line is.
+    fn botline(&self, top: usize) -> usize {
+        let mut row = top;
+        while row < self.end {
+            let unit = self.of(row);
+            if unit.end > top + self.height {
+                return unit.start;
+            }
+            row = unit.end;
+        }
+        self.end
+    }
+
+    /// The last unit wholly shown from `top` (`w_botline - 1`).
+    fn last_shown(&self, top: usize) -> usize {
+        let first = self.of(top).start;
+        match self.botline(top) {
+            bot if bot > first => self.of(bot - 1).start,
+            _ => first,
+        }
+    }
+
+    /// Neovim's `cursor_correct`: the unit the cursor moves to so that
+    /// `so` lines of context show above and below it in the view from
+    /// `top`, as far as the view allows.
+    fn cursor_correct(&self, top: usize, cursor: usize, so: usize) -> usize {
+        let first = self.of(top).start;
+        let (mut above_wanted, mut below_wanted) = (so, so);
+        if first == 0 {
+            above_wanted = 0;
+            below_wanted = below_wanted.min(self.height / 2);
+        }
+        let bot = self.botline(top);
+        if bot >= self.end {
+            below_wanted = 0;
+            above_wanted = above_wanted.min((self.height - 1) / 2);
+        }
+        // Enough lines of context already: Neovim counts these in lines.
+        let low = if bot >= self.end { self.end } else { self.retreat(bot, below_wanted) };
+        if cursor >= self.advance(first, above_wanted) && cursor < low {
+            return cursor;
+        }
+        let mut top_unit = first;
+        let mut bottom = (bot > first).then(|| self.of(bot - 1).start);
+        let (mut above, mut below) = (0, 0);
+        while let Some(b) = bottom.filter(|&b| (above < above_wanted || below < below_wanted) && top_unit < b) {
+            if below < below_wanted && (below <= above || above >= above_wanted) {
+                below += self.rows(b);
+                bottom = self.prev(b);
+                if bottom.is_none() {
+                    break;
+                }
+            }
+            if above < above_wanted && (above < below || below >= below_wanted) {
+                above += self.rows(top_unit);
+                top_unit = self.of(top_unit).end;
+            }
+        }
+        match bottom {
+            None => top_unit,
+            Some(b) if top_unit == b => top_unit,
+            Some(b) if top_unit > b => b,
+            Some(b) => {
+                if cursor < top_unit && first > 0 {
+                    top_unit
+                } else if cursor > b && bot < self.end {
+                    b
+                } else {
+                    cursor
+                }
+            }
+        }
+    }
+
+    /// Scroll `count` rows as `scroll_with_sms` does: by screen rows, then
+    /// on toward a whole line. A top that went past a line's start goes
+    /// back toward it, one still in the line it started in on to the next
+    /// (going up, the other way round, one line later). Also returns the
+    /// rows this added to the count.
+    ///
+    /// Going back, Neovim's count is one row short when two or more rows
+    /// of the line are hidden: the top is left one row into the line, the
+    /// cursor counted from there, and the line then drawn whole
+    /// ([`Units::settle_top`]).
+    fn scroll(&self, top: usize, count: usize, down: bool) -> (usize, isize) {
+        let from = self.of(top).start;
+        let new = match down {
+            true => (top + count).min(self.end.saturating_sub(1)).max(top),
+            false => top.saturating_sub(count),
+        };
+        let unit = self.of(new);
+        let hidden = new - unit.start;
+        let back = if hidden >= 2 { hidden - 1 } else { hidden };
+        let onward = (unit.end - new) as isize;
+        if hidden == 0 {
+            (new, 0)
+        } else if down && unit.start != from {
+            (new - back, -(back as isize))
+        } else if down && unit.end < self.end {
+            (unit.end, onward)
+        } else if down {
+            // Into the last line: it cannot go on, and shows whole.
+            (unit.start, -(hidden as isize))
+        } else if unit.start != from && self.prev(from) != Some(unit.start) {
+            (unit.end, -onward)
+        } else {
+            (new - back, back as isize)
+        }
+    }
+
+    /// The top Neovim draws after a scroll left `top` partway into a line:
+    /// without 'smoothscroll' the line shows whole, and the view then
+    /// moves only if the cursor lacks context below (`update_topline`).
+    fn settle_top(&self, top: usize, cursor: usize, so: usize) -> usize {
+        let whole = self.of(top).start;
+        match whole == top {
+            true => top,
+            false => Placement { cache: self.cache, height: self.height, end: self.end, pad: so }.place(whole, cursor),
+        }
+    }
+
+    /// `get_scroll_overlap`: the rows a page scrolls, two lines short of
+    /// the pane when they fit, so the last two lines stay in view.
+    fn page_rows(&self, top: usize, down: bool) -> usize {
+        let height = self.height as isize;
+        let min = height - 2;
+        let first = self.of(top).start;
+        let bot = self.botline(top);
+        if (!down && first == 0) || (down && bot >= self.end) {
+            return self.height;
+        }
+        const NONE: isize = isize::MAX / 4;
+        let mut at = if down { Some(bot) } else { self.prev(first) };
+        let rows = |at: Option<usize>| at.map_or(NONE, |unit| self.rows(unit) as isize);
+        let step = |at: Option<usize>| at.and_then(|unit| if down { self.prev(unit) } else { self.next(unit) });
+        let h1 = rows(at);
+        if h1 > min {
+            return self.height;
+        }
+        at = step(at);
+        let h2 = rows(at);
+        if h2 == NONE || h2 + h1 > min {
+            return self.height;
+        }
+        at = step(at);
+        let h3 = rows(at);
+        if h3 == NONE || h3 + h2 > min {
+            return self.height;
+        }
+        at = step(at);
+        let h4 = rows(at);
+        if h4 == NONE || h4 + h3 + h2 > min || h3 + h2 + h1 > min {
+            self.height - 1
+        } else {
+            self.height.saturating_sub(2)
+        }
+    }
+
+    /// `nv_screengo`: `rows` screen rows on from `row`, as far as the text
+    /// goes, onto a row the cursor can stand on.
+    fn screen_rows(&self, row: usize, rows: isize, down: bool) -> usize {
+        let rows = rows.max(0) as usize;
+        let mut to = if down { (row + rows).min(self.end.saturating_sub(1)) } else { row.saturating_sub(rows) };
+        while to > 0 && self.cache.row(to).is_some_and(|r| r.is_spacer()) {
+            to -= 1;
+        }
+        to
+    }
+
+    /// The line `M` goes to: the one at the middle of the rows the text
+    /// takes in the view.
+    fn middle(&self, top: usize) -> usize {
+        let first = self.of(top).start;
+        // Rows below the last whole line: past the end, or left by a
+        // line that does not fit (Neovim's `w_empty_rows`).
+        let empty = self.height.saturating_sub(self.botline(top).saturating_sub(top));
+        let half = (self.height - empty).div_ceil(2);
+        let (mut unit, mut used, mut before) = (first, 0, None);
+        while self.next(unit).is_some() {
+            used += self.rows(unit);
+            if used >= half {
+                break;
+            }
+            before = Some(unit);
+            unit = self.of(unit).end;
+        }
+        match before {
+            Some(_) if unit != first && used > self.height => self.prev(unit).unwrap_or(first),
+            _ => unit,
+        }
+    }
+}
+
+/// The focused pane's text height in rows.
+pub(crate) fn text_height(app: &App, area: Rect) -> Option<usize> {
+    Some(pane_text_height(app, focused_rect(app, area)?))
+}
+
+/// The text height in rows of a pane drawn in `rect`.
+pub(crate) fn pane_text_height(app: &App, rect: Rect) -> usize {
+    let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    usize::from(lay.height).max(1)
+}
+
+/// Make a page or screen motion as Neovim does, in the rows the last
+/// frame drew: the view moves, then the cursor, then the cursor moves in
+/// to keep `scroll_off` lines of context ([`Units::cursor_correct`]).
+/// Under an operator (`operator`) `H` and `L` name their line without
+/// that correction, and nothing moves. `None` when nothing would move,
+/// where Neovim beeps.
+pub(crate) fn page_motion(app: &App, area: Rect, motion: PageMotion, operator: bool) -> Option<PageLanding> {
+    let rect = focused_rect(app, area)?;
+    let pane = app.layout.pane(app.focus_pane)?;
+    let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    if rect.width == 0 || lay.height == 0 {
+        return None;
+    }
+    let mut cache = app.cache.borrow_mut();
+    cache.sync(app, lay.measure);
+    if cache.total_rows() == 0 {
+        return None;
+    }
+    let cursor = app.buffer.cursor;
+    let tw = app.config.editor.tab_width;
+    let so = usize::from(app.config.editor.scroll_off);
+    let height = usize::from(lay.height).max(1);
+    let row = shown_cursor_row(app, &cache, cursor);
+    let top = pane_top(app, &cache, &lay, app, cursor.line, row, anchored_top(app, &cache, pane)).row;
+    let end = cache.line_rows(app.buffer.last_line()).1 + 1;
+    let units = Units { cache: &cache, height, end };
+
+    // The view's new top, the row the cursor goes to (with the row it
+    // left when it moved by screen rows), and whether to correct it.
+    let (new_top, target, from) = match motion {
+        PageMotion::Half { down, rows } => {
+            let mut count = rows.min(height) as isize;
+            let mut cursor_rows = count;
+            if down {
+                // Not past the end: the last line stops at the bottom.
+                let rest = (end as isize - top as isize).min(height as isize + count);
+                if rest < height as isize + count {
+                    count = rest - height as isize;
+                }
+            }
+            let mut new_top = top;
+            if count > 0 {
+                let (scrolled, more) = units.scroll(top, count as usize, down);
+                new_top = scrolled;
+                cursor_rows += more;
+            }
+            let to = units.screen_rows(row, cursor_rows, down);
+            (new_top, to, Some(row))
+        }
+        PageMotion::Page { down, count } => {
+            let rows = count.saturating_mul(units.page_rows(top, down));
+            let (new_top, _) = units.scroll(top, rows, down);
+            let to = match new_top != top {
+                false => row,
+                true if down => units.of(new_top).start,
+                true => units.last_shown(new_top),
+            };
+            (new_top, to, None)
+        }
+        PageMotion::Top(count) => {
+            let first = units.of(top).start;
+            let to = match units.advance(first, count.saturating_sub(1)) {
+                to if to >= end => units.of(end - 1).start,
+                to => to,
+            };
+            (top, to, None)
+        }
+        PageMotion::Middle => (top, units.middle(top), None),
+        PageMotion::Bottom(count) => (top, units.retreat(units.last_shown(top), count.saturating_sub(1)), None),
+    };
+    let correct = match motion {
+        PageMotion::Half { .. } | PageMotion::Page { .. } => so > 0,
+        _ => !operator,
+    };
+    let unit = units.of(target).start;
+    let corrected = if correct { units.cursor_correct(new_top, unit, so) } else { unit };
+    let line_of = |row: usize| match drawn_row(&cache, row) {
+        Some((line, index)) => cache.drawn_source_line(line, index),
+        None => cache.row(row).map_or(cursor.line, |r| r.line()),
+    };
+    if operator {
+        return Some(PageLanding { cursor, kept: None, line: line_of(corrected) });
+    }
+    let hi = (new_top + height - 1).min(cache.total_rows() - 1);
+    let goal = crate::text::motion::goal_cells(&app.buffer, cursor, tw);
+    let at_goal = |line: usize, goal: usize| Cursor {
+        line, col: crate::text::motion::col_at_cells(&app.buffer, line, goal, tw),
+        goal_col: cursor.goal_col, goal_cells: Some(goal),
+    };
+    // A line's first row takes the goal, as `coladvance` does: the one
+    // `Ctrl-d` `Ctrl-u` moved by screen rows, else the cursor's own, as
+    // Neovim's 'nostartofline'. A later row of a line taller than the pane
+    // is reached at its start.
+    let first_row = |row: usize| cache.row(row).is_some_and(|r| cache.locate(r.line(), 0).0 == row);
+    let (landed, kept) = match from {
+        Some(from) if corrected == unit => screen_cursor(app, &cache, from, target, hi)?,
+        Some(from) => match (cursor_on_row(app, &cache, corrected, hi)?, screen_goal(app, &cache, from, target)) {
+            ((landed, None), Some(goal)) if first_row(corrected) => (at_goal(landed.line, goal), None),
+            (landed, _) => landed,
+        },
+        None => match cursor_on_row(app, &cache, corrected, hi)? {
+            (landed, None) if first_row(corrected) => (at_goal(landed.line, goal), None),
+            landed => landed,
+        },
+    };
+    let landed_row = if kept.is_some() { corrected } else { cache.locate(landed.line, landed.col).0 };
+    let new_top = units.settle_top(new_top, landed_row, so);
+    let kept_before = app.reading_top(app.focus_pane);
+    if new_top == top && (landed.line, landed.col) == (cursor.line, cursor.col) && kept == kept_before {
+        return None;
+    }
+    let window = Window::of(app, &cache, &lay);
+    remember_top(app, &cache, pane, window.scroll(new_top, landed), landed_row, lay.height);
+    Some(PageLanding { cursor: landed, kept, line: line_of(corrected) })
+}
+
+/// The goal a cursor moved by screen rows from row `from` to row `to`
+/// has, as `nv_screengo` leaves Neovim's `curswant`: the same cell of the
+/// row it reaches as of the row it left. `None` unless both are rows of
+/// plain text, where [`cursor_on_row`] places it.
+fn screen_goal(app: &App, cache: &RenderCache, from: usize, to: usize) -> Option<usize> {
+    use crate::text::motion::{goal_cells, goal_start_cells};
+    let tw = app.config.editor.tab_width;
+    let (source, target) = (cache.row(from)?, cache.row(to)?);
+    // Drawn as its source: not concealed, or with nothing to conceal.
+    let plain = |row: &crate::render::layout::VisualRow| {
+        let line = row.line();
+        row.editable && !row.is_spacer() && row.embedded().is_none()
+            && (!cache.is_concealed(line) || cache.entry(line).is_some_and(|e| e.cmap.ops.is_empty()))
+    };
+    if !plain(&source) || !plain(&target) || (app.cursor_line_rendered() && drawn_top(cache, to, tw).is_some()) {
+        return None;
+    }
+    let goal = goal_cells(&app.buffer, app.buffer.cursor, tw);
+    if goal == Cursor::LINE_END {
+        return Some(goal);
+    }
+    let cells_at = |line: usize, col: usize| goal_start_cells(&app.buffer, Cursor::new(line, col), tw);
+    let within = goal.saturating_sub(cells_at(source.line(), source.start_col));
+    Some(cells_at(target.line(), target.start_col) + within)
+}
+
+/// The cursor moved by screen rows from row `from` to row `to`, at its
+/// [`screen_goal`], and kept inside the row it reached.
+fn screen_cursor(app: &App, cache: &RenderCache, from: usize, to: usize, hi: usize) -> Option<(Cursor, Option<ReadingTop>)> {
+    use crate::text::motion::col_at_cells;
+    let Some(goal) = screen_goal(app, cache, from, to) else {
+        return cursor_on_row(app, cache, to, hi);
+    };
+    let cursor = app.buffer.cursor;
+    let tw = app.config.editor.tab_width;
+    let target = cache.row(to)?;
+    let line = target.line();
+    let last_row = cache.row(to + 1).is_none_or(|r| r.line() != line || r.is_spacer() || r.embedded().is_some());
+    let mut col = col_at_cells(&app.buffer, line, goal, tw);
+    if goal == Cursor::LINE_END && !last_row {
+        col = target.end_col.saturating_sub(1).max(target.start_col);
+    } else if goal != Cursor::LINE_END {
+        col = col.max(target.start_col);
+        if !last_row {
+            col = col.min(target.end_col.saturating_sub(1).max(target.start_col));
+        }
+    }
+    Some((Cursor { line, col, goal_col: cursor.goal_col, goal_cells: Some(goal) }, None))
 }
 
 /// Resolve an unparked cursor on a drawn block to the source of the row

@@ -712,10 +712,12 @@ fn page_motions_and_screen_lines_land_on_drawn_rows() {
     on(&mut app, &format!("v{:02}", 5 + height / 2));
     ctrl(&mut app, 'u');
     on(&mut app, "v05");
+    // A page keeps two rows of the last, and the cursor goes to its top
+    // row as Neovim's; `Ctrl-b` scrolls back and puts it on the bottom.
     ctrl(&mut app, 'f');
-    on(&mut app, &format!("v{:02}", 5 + height));
+    assert_eq!(on(&mut app, &format!("v{:02}", 5 + height - 2 - (height - 1))).y, top);
     ctrl(&mut app, 'b');
-    on(&mut app, "v05");
+    assert_eq!(on(&mut app, "v05").y, top + height as u16 - 1);
 
     feed(&mut app, "22j");
     on(&mut app, "v27");
@@ -878,3 +880,4 @@ fn whole_drawing_and_part_of_rendered_text_share_one_cut() {
     feed(&mut a, "u");
     assert_eq!(text(&a), source);
 }
+
