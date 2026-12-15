@@ -44,7 +44,7 @@ pub struct ScrollTop {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EofScroll {
     /// Only the original explicit scroll may suppress the top margin.
-    /// After moving, keep track of the last screenful for G, j and undo.
+    /// After moving, retain only the space explicitly opened below EOF.
     pub explicit: bool,
     pub line: usize,
     pub doc: u64,

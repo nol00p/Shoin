@@ -1353,6 +1353,30 @@ impl App {
         Ok(())
     }
 
+    /// Only complete Normal motions can share a placement pass. Resolve
+    /// through the user's keymap too (even j can be bound to an edit).
+    fn ordinary_motion(&self, event: &CtEvent) -> bool {
+        let CtEvent::Key(key) = event else { return false };
+        if !self.is_clean() || self.help.is_some() || self.diff.is_some() || self.finder.is_some()
+            || self.tree.as_ref().is_some_and(|t| t.focused) || key.kind != KeyEventKind::Press {
+            return false;
+        }
+        let Some(k) = Key::from_event(crate::input::legacy::normalize(*key)) else { return false };
+        let table = if self.operators_see_rendered() { Table::Rendered } else { Table::Normal };
+        let Resolution::Command(cmd) = Pending::default().feed(k, &self.keymap, table) else { return false };
+        match cmd.action {
+            // A jump or search can open a fold. Only steps over shown
+            // lines can then safely use the same rows throughout.
+            Action::Move(Motion::Up | Motion::Down) => true,
+            _ if !self.folds().is_empty() => false,
+            Action::Move(m) => !matches!(m,
+                Motion::HalfPageDown | Motion::HalfPageUp | Motion::PageDown | Motion::PageUp |
+                Motion::ScreenTop | Motion::ScreenMiddle | Motion::ScreenBottom),
+            Action::SearchNext { .. } => true,
+            _ => false,
+        }
+    }
+
     /// Apply events from `next` until it has none ready, the budget runs out,
     /// or the editor is quitting. Returns how many were applied.
     ///
@@ -1364,7 +1388,23 @@ impl App {
     ) -> Result<usize> {
         let deadline = Instant::now() + BATCH_BUDGET;
         let mut absorbed = 0usize;
+        let mut path = Vec::new();
         while let Some(event) = next()? {
+            if absorbed > 0 && !self.view && !self.config.layout.typewriter {
+                let area = Rect::new(0, 0, self.term_size.0, self.term_size.1);
+                if self.ordinary_motion(&event) {
+                    // sync_after_input already settles an explicit EOF
+                    // view. Replaying it could undo a later refill.
+                    if self.focused_pane().is_some_and(|p| p.scroll.top.get().eof.is_none()) {
+                        path.push(frame::Landing::of(self));
+                    }
+                } else {
+                    // A click, resize, edit, screen motion, etc. needs the
+                    // same starting view it would have after a redraw.
+                    frame::settle_path(self, area, &mut path);
+                    frame::settle_view(self, area);
+                }
+            }
             self.absorb(event);
             absorbed += 1;
             // `quit` first: whatever follows `:q` in the queue was typed at a
@@ -1379,6 +1419,7 @@ impl App {
                 break;
             }
         }
+        frame::settle_path(self, Rect::new(0, 0, self.term_size.0, self.term_size.1), &mut path);
         Ok(absorbed)
     }
 
@@ -1534,7 +1575,7 @@ impl App {
         self.active = self.active_set(self.anchor);
         // A batched kj must start j from the view k left behind.
         if self.focused_pane().is_some_and(|p| p.scroll.top.get().eof.is_some()) {
-            frame::settle_eof(self, Rect::new(0, 0, self.term_size.0, self.term_size.1));
+            frame::settle_view(self, Rect::new(0, 0, self.term_size.0, self.term_size.1));
         }
         // The focused pane remembers where it is, so leaving and coming back
         // lands in the same place even if another pane moved the document's
@@ -1699,7 +1740,7 @@ impl App {
         let area = Rect { x: 0, y: 0, width: self.term_size.0, height: self.term_size.1 };
         let Some(top) = frame::cursor_line_at(self, area, to) else { return };
         if let Some(pane) = self.focused_pane() {
-            pane.scroll.set(top);
+            pane.scroll.top.set(top);
         }
     }
 
@@ -1770,6 +1811,13 @@ impl App {
                 if !self.move_drawn_screen(m) {
                     let m = self.resolve_screen_motion(m);
                     self.move_by(m, count);
+                }
+                if !self.view && !self.config.layout.typewriter && matches!(m,
+                    Motion::HalfPageDown | Motion::HalfPageUp | Motion::PageDown | Motion::PageUp |
+                    Motion::ScreenTop | Motion::ScreenMiddle | Motion::ScreenBottom)
+                {
+                    self.active = self.active_set(self.anchor);
+                    frame::place_screen_motion(self, Rect::new(0, 0, self.term_size.0, self.term_size.1));
                 }
             }
             Action::Operator { op, target } => {
