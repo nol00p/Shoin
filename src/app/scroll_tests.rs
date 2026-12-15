@@ -981,13 +981,21 @@ fn placement_with_wraps() {
 
 #[test]
 fn placement_uses_configured_scroll_off() {
-    for (off, keys, top) in [(0, "20G", 15), (1, "10G", 2), (5, "17G", 13), (999, "7G", 3)] {
-        let mut app = app_sized(&lines("line", 50), W, 15);
+    for (off, keys, top) in [
+        (0, "20G", 15), (1, "10G", 2), (5, "17G", 13), (999, "7G", 3),
+        (6, "14G", 10), (5, "14G", 9), (7, "12G", 8), (999, "14G", 10), (6, "10G", 6),
+        (999, "6G", 2), (6, "6G", 1), (5, "G 14G", 10), (6, "G 14G", 10),
+    ] {
+        let mut app = app_sized(&lines("line", 100), W, 15);
         app.config.editor.scroll_off = off;
         draw(&mut app);
-        feed(&mut app, keys);
-        draw(&mut app);
+        for step in keys.split(' ') {
+            feed(&mut app, step);
+            draw(&mut app);
+        }
         assert_eq!(rows(&app).0 + 1, top, "{off}, {keys}");
+        draw(&mut app);
+        assert_eq!(rows(&app).0 + 1, top, "redraw {off}, {keys}");
     }
 }
 
@@ -1091,4 +1099,18 @@ fn eof_edit_placement_as_neovim() {
         }
     }
     assert!(differences.is_empty(), "{differences:?}");
+}
+
+#[test]
+fn placement_in_one_batch() {
+    for (keys, remaining) in [("Gdd", 49), ("ggGdd", 49), ("Gdddd", 48)] {
+        let mut app = app_sized(&lines("line", 50), W, 15);
+        draw(&mut app);
+        let mut events = keys.chars().map(|c| CtEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))).peekable();
+        while events.peek().is_some() {
+            app.absorb_batch(&mut || Ok(events.next())).unwrap();
+            draw(&mut app);
+        }
+        assert_eq!((rows(&app).0 + 1, app.buffer.last_line() + 1), (41, remaining), "{keys}");
+    }
 }

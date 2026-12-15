@@ -1817,9 +1817,9 @@ pub(crate) fn place_screen_motion(app: &App, area: Rect) {
     remember_top(app, &cache, pane, Window::of(app, &cache, &lay).scroll(top, cursor), row, lay.height);
 }
 
-/// Settle the EOF view in the rows this input will draw, even when
+/// Settle the view in the rows this input will draw, even when
 /// another key arrives before the next frame.
-pub(crate) fn settle_eof(app: &App, area: Rect) {
+pub(crate) fn settle_view(app: &App, area: Rect) {
     let Some(rect) = focused_rect(app, area) else { return };
     let Some(pane) = app.layout.pane(app.focus_pane) else { return };
     let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
@@ -1877,6 +1877,35 @@ impl Placement<'_> {
 
     fn place(&self, old: usize, row: usize) -> usize {
         let cursor = self.span(row);
+        let upper = cursor.start.saturating_sub(self.pad);
+        let lower = (cursor.end + self.pad).min(self.end).saturating_sub(self.height);
+        if old <= upper && old >= lower {
+            return old;
+        }
+
+        // A new top must start a whole line. Round the two limits
+        // inward so a wrap cannot push us across the opposite margin.
+        let first = if lower == 0 { 0 } else { self.span(lower - 1).end };
+        let last = self.span(upper).start;
+        if first <= last {
+            return self.move_top(old, cursor).clamp(first, last);
+        }
+
+        // No whole-line top can satisfy both margins. Keep a direct
+        // halfway landing. The bottom routine's opposite tie break is
+        // stable only when it leaves enough context above the cursor.
+        let center = self.halfway(cursor.clone(), false);
+        if old != center && old < lower {
+            let alternate = self.halfway(cursor.clone(), true);
+            if alternate <= last && self.move_top(old, cursor.clone()) == alternate
+                && self.move_top(alternate, cursor) == alternate {
+                return alternate;
+            }
+        }
+        center
+    }
+
+    fn move_top(&self, old: usize, cursor: Range<usize>) -> usize {
         let missing = (old + self.pad).saturating_sub(cursor.start);
         if missing > 0 && old > 0 {
             let threshold = (self.height / 2).saturating_sub(1).max(2);
@@ -3700,6 +3729,42 @@ mod tests {
     use crate::text::cursor::Cursor;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+
+    #[test]
+    fn placement_is_idempotent() {
+        let mut seed = 231u64;
+        let mut pick = |limit| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 32) as usize % limit
+        };
+        for doc in 0..24 {
+            let mut text = String::new();
+            for _ in 0..10 + pick(50) {
+                match pick(5) {
+                    0 => text.push_str("\n$$\n\\frac{a}{b}\n$$\n\n"),
+                    1 => text.push_str(&"x".repeat(1 + pick(600))),
+                    _ => text.push_str("line"),
+                }
+                text.push('\n');
+            }
+            let mut app = test_support::app_with(&text);
+            app.refresh_blocks();
+            let mut cache = app.cache.borrow_mut();
+            cache.sync(&app, 20 + pick(60) as u16);
+            let end = cache.line_rows(app.buffer.last_line()).1 + 1;
+            for height in 1..=40 {
+                for pad in (0..=25).chain([999]) {
+                    let p = Placement { cache: &cache, height, end, pad };
+                    let row = pick(end);
+                    for old in [0, pick(end), end - 1] {
+                        let top = p.place(old, row);
+                        assert_eq!(p.place(top, row), top, "{doc} {height} {pad} {row} {old}");
+                        assert!((top..top + height).contains(&row));
+                    }
+                }
+            }
+        }
+    }
 
     /// Highlighted matches are char columns, counted past multi-byte chars,
     /// left to right, each starting past the end of the one before.

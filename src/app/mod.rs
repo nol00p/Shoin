@@ -1365,6 +1365,11 @@ impl App {
         let deadline = Instant::now() + BATCH_BUDGET;
         let mut absorbed = 0usize;
         while let Some(event) = next()? {
+            // Between events there is no frame to remember the new top.
+            // In Gdd the deletion needs the last screen reached by G.
+            if absorbed > 0 && !self.view && !self.config.layout.typewriter {
+                frame::settle_view(self, Rect::new(0, 0, self.term_size.0, self.term_size.1));
+            }
             self.absorb(event);
             absorbed += 1;
             // `quit` first: whatever follows `:q` in the queue was typed at a
@@ -1534,7 +1539,7 @@ impl App {
         self.active = self.active_set(self.anchor);
         // A batched kj must start j from the view k left behind.
         if self.focused_pane().is_some_and(|p| p.scroll.top.get().eof.is_some()) {
-            frame::settle_eof(self, Rect::new(0, 0, self.term_size.0, self.term_size.1));
+            frame::settle_view(self, Rect::new(0, 0, self.term_size.0, self.term_size.1));
         }
         // The focused pane remembers where it is, so leaving and coming back
         // lands in the same place even if another pane moved the document's
