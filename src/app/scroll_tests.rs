@@ -1114,3 +1114,82 @@ fn placement_in_one_batch() {
         assert_eq!((rows(&app).0 + 1, app.buffer.last_line() + 1), (41, remaining), "{keys}");
     }
 }
+
+#[test]
+fn placement_repeat_cost() {
+    let mut app = app_sized(&lines("line", 20_000), W, 15);
+    app.config.layout.reveal = "cursor".into();
+    draw(&mut app);
+    let before = app.cache.borrow().indexes();
+    let mut events = (0..2000).map(|_| CtEvent::Key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE))).peekable();
+    let start = Instant::now();
+    while events.peek().is_some() {
+        app.absorb_batch(&mut || Ok(events.next())).unwrap();
+    }
+    draw(&mut app);
+    let elapsed = start.elapsed();
+    let indexes = app.cache.borrow().indexes() - before;
+    eprintln!("2000 j: {elapsed:?}, {indexes} indexes");
+    assert_eq!(app.buffer.cursor.line, 2000);
+    assert!(indexes <= 3);
+    assert!(elapsed < Duration::from_secs(2));
+}
+
+#[test]
+fn placement_batch_matches_frames() {
+    let mut seed = 231u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed >> 16
+    };
+    for reveal in ["cursor", "insert"] {
+        let make = || {
+            let text = lines("line", 80)
+                .replace("line 35", &"**long** ".repeat(32))
+                .replace("line 48", "$$\nx^2\n$$");
+            let mut app = app_sized(&text, W, 15);
+            app.config.layout.reveal = reveal.into();
+            feed(&mut app, "20G");
+            draw(&mut app);
+            app
+        };
+        let (mut batch, mut single) = (make(), make());
+        let keys = |s: &str| s.chars().map(|c| CtEvent::Key(KeyEvent::new(
+            if c == '\r' { KeyCode::Enter } else { KeyCode::Char(c) }, KeyModifiers::NONE
+        ))).collect::<Vec<_>>();
+        let commands = ["j", "k", "w", "G", "gg", "20G", "Gdd", "GkJ", "G:d\r", "u",
+            "H", "M", "L", "zt", "zz", "zb", "15j", "jjjjkk", "/line\r", "nnn"];
+        for i in 0..50 {
+            let mut events = Vec::new();
+            if i == 0 {
+                events.extend(keys("j"));
+                events.push(CtEvent::Resize(W, 25));
+            } else {
+                for _ in 0..6 {
+                    match random() % 10 {
+                        0 => events.push(CtEvent::Resize(W, 15 + (random() % 12) as u16)),
+                        1 | 2 => events.push(CtEvent::Mouse(MouseEvent {
+                            kind: [MouseEventKind::ScrollUp, MouseEventKind::ScrollDown,
+                                MouseEventKind::Down(MouseButton::Left)][random() as usize % 3],
+                            column: 10, row: 2 + (random() % 9) as u16, modifiers: KeyModifiers::NONE,
+                        })),
+                        3 => events.push(CtEvent::Key(KeyEvent::new(
+                            KeyCode::Char(['e','y','d','u','f','b','r'][random() as usize % 7]), KeyModifiers::CONTROL))),
+                        _ => events.extend(keys(commands[random() as usize % commands.len()])),
+                    }
+                }
+            }
+            for event in &events {
+                single.absorb(event.clone());
+                draw(&mut single);
+            }
+            let mut queue = events.iter().cloned().peekable();
+            while queue.peek().is_some() {
+                batch.absorb_batch(&mut || Ok(queue.next())).unwrap();
+                draw(&mut batch);
+            }
+            let state = |a: &App| (rows(a), a.buffer.cursor, a.buffer.last_line(), a.term_size);
+            assert_eq!(state(&batch), state(&single), "{reveal} {i} {events:?}");
+        }
+    }
+}

@@ -1829,9 +1829,65 @@ pub(crate) fn settle_view(app: &App, area: Rect) {
     let row = shown_cursor_row(app, &cache, cursor);
     let previous = anchored_top(app, &cache, pane);
     let top = pane_top(app, &cache, &lay, app, cursor.line, row, previous);
-    if top != pane.scroll.top.get() {
+    remember_top(app, &cache, pane, top, row, lay.height);
+}
+
+/// Intermediate cursor positions in a run of ordinary motions. Skipping
+/// them entirely would turn repeated j into a jump and lose reversals.
+pub(crate) struct Landing {
+    cursor: Cursor,
+    active: crate::render::conceal::ActiveSet,
+    drawn: bool,
+    kept: Option<ReadingTop>,
+}
+
+impl Landing {
+    pub(crate) fn of(app: &App) -> Self {
+        Self {
+            cursor: app.buffer.cursor, active: app.active.clone(),
+            drawn: app.cursor_line_rendered(), kept: app.reading_top(app.focus_pane),
+        }
+    }
+}
+
+/// Apply the path against one shared row index. Only reveals that can
+/// change the rows need their own index. Leave the final landing to
+/// settle_view or the frame, which will sync with the real active set.
+pub(crate) fn settle_path(app: &mut App, area: Rect, path: &mut Vec<Landing>) {
+    use crate::render::conceal::ActiveSet;
+    if path.is_empty() { return; }
+    let Some(rect) = focused_rect(app, area) else { path.clear(); return };
+    let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
+    let saved = std::mem::replace(&mut app.active, ActiveSet::none());
+    let mut cache = app.docs[app.current()].cache.borrow_mut();
+    cache.sync(app, lay.measure);
+    for Landing { cursor, active, drawn, kept } in path.drain(..) {
+        let line = cursor.line;
+        // Short inline markup can change columns without moving any
+        // row. Check the revealed width and the rendered row count.
+        let plain = active.start == line && active.end == line
+            && cache.entry(line).is_some_and(|e| {
+                let (first, last) = cache.line_rows(line);
+                e.embed.is_none() && (e.cmap.ops.is_empty()
+                    || (cache.is_concealed(line) && first == last && e.leading_shift >= 0
+                        && e.source.len() <= usize::from(lay.measure)
+                        && text_width(&e.source, app.config.editor.tab_width) <= lay.measure))
+            })
+            && crate::render::hidden::math_block_at(&app.blocks, line).is_none()
+            && crate::render::hidden::mermaid_block_at(&app.blocks, line).is_none();
+        let active = if plain { ActiveSet::none() } else { active };
+        if app.active != active {
+            app.active = active;
+            cache.sync(app, lay.measure);
+        }
+        let Some(pane) = app.layout.pane(app.focus_pane) else { break };
+        let row = cache.locate(line, cursor.col).0;
+        let row = if drawn { drawn_cursor_row(&cache, cursor, row, kept) } else { row };
+        let previous = anchored_top(app, &cache, pane);
+        let top = pane_top(app, &cache, &lay, app, line, row, previous);
         remember_top(app, &cache, pane, top, row, lay.height);
     }
+    app.active = saved;
 }
 
 /// A wrap is indivisible when choosing the top (Neovim without smoothscroll).
@@ -2361,6 +2417,10 @@ fn view_row(app: &App, cache: &RenderCache, cursor: Cursor, cursor_row: usize, k
     if !app.cursor_line_rendered() {
         return cursor_row;
     }
+    drawn_cursor_row(cache, cursor, cursor_row, kept)
+}
+
+fn drawn_cursor_row(cache: &RenderCache, cursor: Cursor, cursor_row: usize, kept: Option<ReadingTop>) -> usize {
     if let Some(row) = kept_drawn_row(cache, cursor, kept) {
         return row;
     }
