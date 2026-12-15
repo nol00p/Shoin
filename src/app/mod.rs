@@ -424,9 +424,10 @@ pub struct App {
     /// its own (`reading`).
     pub(crate) scroll_anchors: RefCell<HashMap<PaneId, frame::ScrollAnchor>>,
     /// Each pane's Neovim 'scroll', the rows `Ctrl-d` and `Ctrl-u` move,
-    /// set by their count, with the text height it was set at: half the
-    /// height again once that changes, as a resize resets it in Neovim.
-    half_page: HashMap<PaneId, (usize, usize)>,
+    /// set by their count, with the text height it was set at. Any change
+    /// of that height drops it ([`App::reset_half_pages`]), even one that comes
+    /// back, as in Neovim, so half the height applies again.
+    pub(crate) half_page: RefCell<HashMap<PaneId, (usize, usize)>>,
     pub(crate) mermaid_revision: u64,
     export_result: Option<std::sync::mpsc::Receiver<anyhow::Result<crate::export::Completed>>>,
     /// Where the last frame put its pictures. Filled while the frame is built
@@ -1078,7 +1079,7 @@ impl App {
             image_payloads: RefCell::default(),
             mermaid: RefCell::default(),
             scroll_anchors: RefCell::default(),
-            half_page: HashMap::new(),
+            half_page: RefCell::default(),
             mermaid_revision: 0,
             export_result: None,
             painted: std::cell::RefCell::new((Vec::new(), (0, 0))),
@@ -1286,6 +1287,7 @@ impl App {
         self.keymap = keymap;
         let was_mouse = self.config.input.mouse;
         self.config = new;
+        self.reset_half_pages();
         self.mermaid.get_mut().reset();
         self.mermaid_revision = self.mermaid_revision.wrapping_add(1);
         // `[markdown] math` or `tab_width` may have changed: every
@@ -1447,9 +1449,6 @@ impl App {
                 self.needs_redraw = true;
             }
             CtEvent::Resize(w, h) => {
-                if h != self.term_size.1 {
-                    self.half_page.clear();
-                }
                 self.term_size = (w, h);
                 self.resize_panes(true);
                 self.needs_redraw = true;
@@ -1504,6 +1503,7 @@ impl App {
 
     /// Clamp the cursor and recompute the active set after any input.
     fn sync_after_input(&mut self) {
+        self.reset_half_pages();
         // Insert mode may sit on the empty line after a trailing newline (an
         // Enter at the end of the text lands there); nothing else may. A
         // selection dragged onto that line ends on the last character, as
@@ -1962,10 +1962,12 @@ impl App {
                 let height = frame::text_height(self, area)?;
                 let rows = if counted {
                     let rows = count.min(height);
-                    self.half_page.insert(self.focus_pane, (rows, height));
+                    self.half_page.borrow_mut().insert(self.focus_pane, (rows, height));
                     rows
                 } else {
-                    match self.half_page.get(&self.focus_pane) {
+                    match self.half_page.borrow().get(&self.focus_pane) {
+                        // The height check catches a change that no
+                        // layout pass saw, an option that moves the text.
                         Some(&(rows, at)) if at == height => rows,
                         _ => (height / 2).max(1),
                     }

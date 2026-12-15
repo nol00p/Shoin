@@ -1337,6 +1337,61 @@ fn page_motions_as_neovim() {
         differences.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>().join("\n"));
 }
 
+/// Neovim sets 'scroll' back to half the height whenever a window's
+/// height changes (`win_new_height`), even when it comes back to what it
+/// was: a count to `Ctrl-d` does not outlive a split, a `:resize`, a
+/// `Ctrl-w =` or zen mode that puts the height back.
+#[test]
+fn a_height_change_resets_the_half_page_as_neovim() {
+    let text = fifty();
+    let mut differences = vec![];
+    for height in [10, 11, 12, 35] {
+        let plain = page_run(&text, W, height, "C-d", |_| {});
+        let split = page_run(&text, W, height, "3 C-d :sp\r C-w w :only\r gg C-d", |_| {});
+        if split != plain {
+            differences.push(("split, only", height, split, plain));
+        }
+        // Zen hides the status row and gives it back, as 'laststatus'.
+        let zen = page_run(&text, W, height, "3 C-d :zen\r :zen\r gg C-d", |_| {});
+        if zen != plain {
+            differences.push(("zen, zen", height, zen, plain));
+        }
+    }
+    // Tall enough that `Ctrl-w +` grows the split's text.
+    for height in [20, 35] {
+        let half = page_run(&text, W, height, ":sp\r C-w w gg C-d", |_| {});
+        for keys in [":sp\r C-w w 3 C-d C-w + C-w - gg C-d", ":sp\r C-w w 3 C-d C-w + C-w = gg C-d"] {
+            let got = page_run(&text, W, height, keys, |_| {});
+            if got != half {
+                differences.push((keys, height, got, half));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "(keys, height, got, want)\n{}",
+        differences.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>().join("\n"));
+}
+
+/// A closed pane's 'scroll' goes with it.
+#[test]
+fn a_closed_pane_drops_its_half_page() {
+    let mut app = app_sized(&fifty(), W, 30);
+    draw(&mut app);
+    feed(&mut app, ":sp\r");
+    page_step(&mut app, 25, "3");
+    page_step(&mut app, 25, "C-d");
+    let gone = app.focus_pane;
+    assert!(app.half_page.borrow().contains_key(&gone));
+    feed(&mut app, ":close\r");
+    assert!(!app.half_page.borrow().contains_key(&gone));
+    feed(&mut app, ":sp\r");
+    page_step(&mut app, 25, "3");
+    page_step(&mut app, 25, "C-d");
+    let gone = app.focus_pane;
+    page_step(&mut app, 25, "C-w");
+    feed(&mut app, "w:only\r");
+    assert!(!app.half_page.borrow().contains_key(&gone));
+}
+
 /// `dH` `yL` and the rest under an operator, which Neovim does not
 /// correct for scrolloff, and `d` with a page motion, which it refuses.
 /// The last value is the line count after.

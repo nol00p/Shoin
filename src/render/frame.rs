@@ -2848,9 +2848,13 @@ impl Units<'_> {
 
 /// The focused pane's text height in rows.
 pub(crate) fn text_height(app: &App, area: Rect) -> Option<usize> {
-    let rect = focused_rect(app, area)?;
+    Some(pane_text_height(app, focused_rect(app, area)?))
+}
+
+/// The text height in rows of a pane drawn in `rect`.
+pub(crate) fn pane_text_height(app: &App, rect: Rect) -> usize {
     let lay = Layout::compute(&app.config.layout, rect.width, rect.height, 0);
-    Some(usize::from(lay.height).max(1))
+    usize::from(lay.height).max(1)
 }
 
 /// Make a page or screen motion as Neovim does, in the rows the last

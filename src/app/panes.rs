@@ -17,12 +17,31 @@ impl App {
         self.layout.pane(self.focus_pane)
     }
 
+    /// Fit every pane's view to the layout just recomputed.
     pub(super) fn resize_panes(&self, terminal: bool) {
+        self.reset_half_pages();
         for (id, rect) in self.layout.geometry(self.pane_area()).panes {
             if let Some(pane) = self.layout.pane(id) {
                 frame::resize_view(self, pane, rect, terminal);
             }
         }
+    }
+
+    /// Drop the 'scroll' of each pane whose text height is no longer the
+    /// one it was set at, so `Ctrl-d` moves half the height again, as
+    /// Neovim's `win_new_height` does on every height change, and the
+    /// 'scroll' of each closed pane. Run wherever the height can change:
+    /// a layout pass, after each input event (zen, `:set hints`) and a
+    /// config reload, so a change that comes back is still seen.
+    pub(super) fn reset_half_pages(&self) {
+        let mut half_page = self.half_page.borrow_mut();
+        if half_page.is_empty() {
+            return;
+        }
+        let panes = self.layout.geometry(self.pane_area()).panes;
+        half_page.retain(|id, &mut (_, height)| {
+            panes.iter().any(|&(pane, rect)| pane == *id && frame::pane_text_height(self, rect) == height)
+        });
     }
 
     pub(super) fn restore_margin(&self, id: PaneId) {
