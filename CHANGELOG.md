@@ -57,6 +57,11 @@
   three empty rows below the last line. Deleting lines at the end leaves
   the empty rows, as in Neovim, and keys typed ahead give the same view
   as typed one by one (#231).
+- `Ctrl-d`, `Ctrl-u`, `Ctrl-f`, `Ctrl-b`, `H`, `M` and `L` move the view
+  and the cursor as Neovim does. A count sets how far `Ctrl-d` and
+  `Ctrl-u` move until the pane's height changes, `3H` and `2L` count
+  from the edges, `dH` reaches the top line, and wrapped lines and drawn
+  blocks count by screen rows (#234).
 
 **Display**
 
