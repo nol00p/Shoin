@@ -498,7 +498,14 @@ impl App {
             return self.shift_list(op == Operator::Outdent, obj == 'L' && around, first.line, last.line);
         }
         if linewise {
+            // Undo of a paragraph deletion through EOF returns to the
+            // first restored line, which determines the new viewport.
+            let revision = self.buffer.revision;
+            let through_end = last.line == self.buffer.last_line();
             self.operate_linewise(op, first.line, last.line, first);
+            if obj == 'p' && op == Operator::Delete && through_end {
+                self.land_for_undo(revision, first);
+            }
         } else {
             self.operate_charwise(op, first, last, true);
         }

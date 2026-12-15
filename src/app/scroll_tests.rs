@@ -554,7 +554,7 @@ fn eof_margin_after_resize() {
     draw(&mut app);
     feed(&mut app, "G");
     draw(&mut app);
-    app.term_size = (W, H);
+    app.absorb(CtEvent::Resize(W, H));
     draw(&mut app);
     assert_eq!(rows(&app), (5, 19));
 }
@@ -920,8 +920,7 @@ fn cursor_placement_as_neovim() {
         ("/hit\r n N", [16, 15, 15, 7]),
         ("}", [17, 16, 15, 1]),
         ("G {", [35, 34, 36, 16]),
-        // Neovim leaves one ~ after dd (41, 40, 39, 16). Fill the pane.
-        ("G dd", [40, 39, 38, 15]),
+        ("G dd", [41, 40, 39, 16]),
         ("G dd u", [41, 40, 39, 16]),
         ("G o", [42, 41, 40, 17]),
         ("20G resize", [15, 14, 13, 1]),
@@ -1034,4 +1033,62 @@ fn placement_counts_drawn_rows() {
         }
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Neovim 0.11.5 tops after an EOF edit, undo and redo. Test each
+/// following motion independently, including G when already on the last line.
+#[test]
+fn eof_edit_placement_as_neovim() {
+    let text: String = (1..=50).map(|i| match i {
+        21 | 39 => "\n".into(),
+        _ => format!("line {i}\n"),
+    }).collect();
+    let full = [41, 40, 39, 16];
+    let mut differences = vec![];
+    for (edit, lines, edited, undone, redone) in [
+        ("G dd", 49, full, full, full),
+        ("G 3dd", 50, full, full, full), // No second line to delete.
+        ("G dd dd", 48, full, full, full),
+        (":$d\r", 49, [40, 39, 38, 15], full, full),
+        ("G :$d\r", 49, full, full, full),
+        ("G k J", 49, full, full, full),
+        ("G dap", 38, [29, 28, 35, 16], [33, 32, 35, 16], [33, 32, 35, 16]),
+    ] {
+        for (stage, tops) in [edited, undone, redone].into_iter().enumerate() {
+            for (height, top) in [10, 11, 12, 35].into_iter().zip(tops) {
+                for motion in ["", "j", "k", "G"] {
+                    let mut app = test_support::app_with_clean_history(&text);
+                    app.term_size = (W, height + 5);
+                    draw(&mut app);
+                    for step in edit.split(' ') {
+                        feed(&mut app, step);
+                        draw(&mut app);
+                    }
+                    if stage >= 1 {
+                        feed(&mut app, "u");
+                        draw(&mut app);
+                    }
+                    if stage == 2 {
+                        app.on_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+                        app.sync_after_input();
+                        draw(&mut app);
+                    }
+                    feed(&mut app, motion);
+                    draw(&mut app);
+                    let want = match (edit, stage, height, motion) {
+                        ("G dap", 1, 10 | 11, "j") => top + 1,
+                        ("G dap", 1, _, "G") => 51 - usize::from(height),
+                        ("G dap", 0 | 2, 12, "k") => top - 1,
+                        _ => top,
+                    };
+                    let count = if stage != 1 { lines } else if edit == "G dd dd" { 49 } else { 50 };
+                    let got = (rows(&app).0 + 1, app.buffer.last_line() + 1);
+                    if got != (want, count) {
+                        differences.push((edit, stage, height, motion, got, want, count));
+                    }
+                }
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{differences:?}");
 }

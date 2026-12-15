@@ -333,7 +333,8 @@ pub(crate) fn resize_view(app: &App, pane: &crate::render::pane::Pane, rect: Rec
         // Neovim's scroll_to_fraction measures from the middle of the row.
         let height = usize::from(lay.height).max(1);
         let offset = ((2 * screen_row + 1) * height - 1) / (2 * old);
-        let start = row.saturating_sub(offset);
+        let end = (cache.line_rows(doc.buffer.last_line()).1 + 1).max(row + 1);
+        let start = row.saturating_sub(offset).min(end.saturating_sub(height));
         if start > 0 {
             let placement = Placement { cache: &cache, height, end: cache.total_rows(), pad: 0 };
             previous.row = placement.span(start - 1).end.min(row);
@@ -1954,8 +1955,9 @@ fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, doc: &crate::app::Buff
             top.min(previous.row)
         }
     } else {
-        let limit = if full == 0 { 0 } else { placement.span(full - 1).end };
-        placement.place(previous.row, row).min(limit)
+        // A shorter buffer alone does not move the view. Scroll only
+        // when the cursor needs context, even after deleting at EOF.
+        placement.place(previous.row, row)
     };
     let eof = (borrowed && top > full).then_some(EofScroll { explicit: false, ..context });
     ScrollTop { row: top, eof }

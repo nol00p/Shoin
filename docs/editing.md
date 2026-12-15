@@ -233,7 +233,9 @@ middle or the bottom of the pane. The cursor stays where it is.
 - Small cursor moves scroll just far enough to keep `scroll_off` rows
   in view on either side. Longer jumps center the cursor. A jump down
   can travel farther than a jump up before the view centers.
-  Near the end of the file, `G` fills the pane with text from above.
+  Jumping from the start of the file with `G` fills the pane from above.
+  Deleting the last line with `dd` leaves an empty row at the bottom.
+  Pressing `G` again keeps that row in view.
   In a ten-row pane with `scroll_off` set to 3, jumping from the first
   line to line 20 shows lines 16 through 25.
 - Wrapped lines count by screen rows. Part of a line can show at the

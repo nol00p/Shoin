@@ -703,7 +703,7 @@ fn word_and_line_motions_treat_a_drawn_row_as_one_position() {
 
 #[test]
 fn page_motions_and_screen_lines_land_on_drawn_rows() {
-    let mut app = app(&tall(30));
+    let mut app = app(&tall(31));
     let top = on(&mut app, "Top").y;
     let height = app.viewport_height();
     feed(&mut app, "7j");
