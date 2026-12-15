@@ -1158,7 +1158,8 @@ fn placement_batch_matches_frames() {
             if c == '\r' { KeyCode::Enter } else { KeyCode::Char(c) }, KeyModifiers::NONE
         ))).collect::<Vec<_>>();
         let commands = ["j", "k", "w", "G", "gg", "20G", "Gdd", "GkJ", "G:d\r", "u",
-            "H", "M", "L", "zt", "zz", "zb", "15j", "jjjjkk", "/line\r", "nnn"];
+            "H", "M", "L", "zt", "zz", "zb", "15j", "jjjjkk", "/line\r", "nnn",
+            "3H", "2L", "dH", "yL", "Vjd", "5", "2", "$"];
         for i in 0..50 {
             let mut events = Vec::new();
             if i == 0 {
@@ -1173,8 +1174,8 @@ fn placement_batch_matches_frames() {
                                 MouseEventKind::Down(MouseButton::Left)][random() as usize % 3],
                             column: 10, row: 2 + (random() % 9) as u16, modifiers: KeyModifiers::NONE,
                         })),
-                        3 => events.push(CtEvent::Key(KeyEvent::new(
-                            KeyCode::Char(['e','y','d','u','f','b','r'][random() as usize % 7]), KeyModifiers::CONTROL))),
+                        3 | 4 => events.push(CtEvent::Key(KeyEvent::new(
+                            KeyCode::Char(['e','y','d','u','f','b','r','d','u','f','b'][random() as usize % 11]), KeyModifiers::CONTROL))),
                         _ => events.extend(keys(commands[random() as usize % commands.len()])),
                     }
                 }
@@ -1192,4 +1193,353 @@ fn placement_batch_matches_frames() {
             assert_eq!(state(&batch), state(&single), "{reveal} {i} {events:?}");
         }
     }
+}
+
+/// One page or screen step of a Neovim sequence: `C-x` is Ctrl-x,
+/// `resize:+n` makes the pane `n` text rows taller than `height`, anything
+/// else is typed.
+fn page_step(app: &mut App, height: u16, step: &str) {
+    if let Some(c) = step.strip_prefix("C-") {
+        let c = c.chars().next().unwrap();
+        app.absorb(CtEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)));
+        app.sync_after_input();
+    } else if let Some(n) = step.strip_prefix("resize:+") {
+        let w = app.term_size.0;
+        app.absorb(CtEvent::Resize(w, height + 5 + n.parse::<u16>().unwrap()));
+        app.sync_after_input();
+    } else {
+        feed(app, step);
+    }
+}
+
+/// The text the page tables were measured on: 50 lines, blank at 21
+/// and 39, `hit` on 20 and 38.
+fn fifty() -> String {
+    (1..=50).map(|i| match i {
+        21 | 39 => "\n".into(),
+        20 | 38 => format!("line {i} hit\n"),
+        _ => format!("line {i}\n"),
+    }).collect()
+}
+
+/// Run `keys` from a fresh view at each of the four heights and return
+/// (top line, cursor line, cursor screen row, cursor column), one-based
+/// as Neovim's `line('w0')`, `line('.')`, `winline()` and `col('.')`.
+fn page_run(text: &str, width: u16, height: u16, keys: &str, setup: impl Fn(&mut App)) -> (usize, usize, usize, usize) {
+    let mut app = app_sized(text, width, height + 5);
+    setup(&mut app);
+    draw(&mut app);
+    for step in keys.split(' ') {
+        page_step(&mut app, height, step);
+        draw(&mut app);
+    }
+    let (top, row) = rows(&app);
+    let line = app.cache.borrow().row(top).unwrap().line();
+    (line + 1, app.buffer.cursor.line + 1, row - top + 1, app.buffer.cursor.col + 1)
+}
+
+/// `Ctrl-d` `Ctrl-u` `Ctrl-f` `Ctrl-b` `H` `M` `L` against Neovim 0.11.5
+/// (`nvim --clean -n`, scrolloff=3): top line, cursor line, cursor screen
+/// row and column at 10, 11, 12 and 35 text rows, from the top, the
+/// middle and the end, with counts, and from the EOF view `Ctrl-e` opens.
+#[test]
+fn page_motions_as_neovim() {
+    let text = fifty();
+    let mut differences = vec![];
+    for (keys, want) in [
+        ("C-d", [(6, 9, 4, 1), (6, 9, 4, 1), (7, 10, 4, 1), (16, 19, 4, 1)]),
+        ("C-d C-d", [(11, 14, 4, 1), (11, 14, 4, 1), (13, 16, 4, 1), (16, 36, 21, 1)]),
+        ("3 C-d", [(4, 7, 4, 1), (4, 7, 4, 1), (4, 7, 4, 1), (4, 7, 4, 1)]),
+        ("3 C-d C-d", [(7, 10, 4, 1), (7, 10, 4, 1), (7, 10, 4, 1), (7, 10, 4, 1)]),
+        ("20G C-d", [(21, 25, 5, 1), (20, 25, 6, 1), (20, 26, 7, 1), (16, 37, 22, 1)]),
+        ("40G C-d", [(41, 45, 5, 1), (40, 45, 6, 1), (39, 46, 8, 1), (16, 50, 35, 1)]),
+        ("44G C-d", [(41, 49, 9, 1), (40, 49, 10, 1), (39, 50, 12, 1), (16, 50, 35, 1)]),
+        ("G C-d", [(41, 50, 10, 1), (40, 50, 11, 1), (39, 50, 12, 1), (16, 50, 35, 1)]),
+        ("45G C-d C-d", [(41, 50, 10, 1), (40, 50, 11, 1), (39, 50, 12, 1), (16, 50, 35, 1)]),
+        ("100 C-d", [(11, 14, 4, 1), (12, 15, 4, 1), (13, 16, 4, 1), (16, 36, 21, 1)]),
+        ("C-d C-d C-d C-d C-d C-d C-d C-d C-d", [(41, 49, 9, 1), (40, 49, 10, 1), (39, 50, 12, 1), (16, 50, 35, 1)]),
+        ("$ C-d", [(6, 9, 4, 6), (6, 9, 4, 6), (7, 10, 4, 7), (16, 19, 4, 7)]),
+        ("4l C-d", [(6, 9, 4, 5), (6, 9, 4, 5), (7, 10, 4, 5), (16, 19, 4, 5)]),
+        ("G C-u", [(36, 42, 7, 1), (35, 42, 8, 1), (33, 41, 9, 1), (1, 32, 32, 1)]),
+        ("G C-u C-u", [(31, 37, 7, 1), (30, 37, 8, 1), (27, 35, 9, 1), (1, 15, 15, 1)]),
+        ("G 3 C-u", [(38, 44, 7, 1), (37, 44, 8, 1), (36, 44, 9, 1), (13, 44, 32, 1)]),
+        ("G 3 C-u C-u", [(35, 41, 7, 1), (34, 41, 8, 1), (33, 41, 9, 1), (10, 41, 32, 1)]),
+        ("20G C-u", [(11, 15, 5, 1), (10, 15, 6, 1), (8, 14, 7, 1), (1, 3, 3, 1)]),
+        ("C-u", [(1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1)]),
+        ("5G C-u", [(1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1)]),
+        ("8G C-u", [(1, 3, 3, 1), (1, 3, 3, 1), (1, 2, 2, 1), (1, 1, 1, 1)]),
+        ("G 3 C-u C-d", [(41, 47, 7, 1), (40, 47, 8, 1), (39, 47, 9, 1), (16, 47, 32, 1)]),
+        ("C-f", [(9, 12, 4, 1), (10, 13, 4, 1), (11, 14, 4, 1), (34, 37, 4, 1)]),
+        ("C-f C-f", [(17, 20, 4, 1), (19, 22, 4, 1), (21, 24, 4, 1), (50, 50, 1, 1)]),
+        ("2 C-f", [(17, 20, 4, 1), (19, 22, 4, 1), (21, 24, 4, 1), (50, 50, 1, 1)]),
+        ("20G C-f", [(24, 27, 4, 1), (24, 27, 4, 1), (24, 27, 4, 1), (34, 37, 4, 1)]),
+        ("C-f C-f C-f C-f C-f C-f", [(50, 50, 1, 1), (50, 50, 1, 1), (50, 50, 1, 1), (50, 50, 1, 1)]),
+        ("G C-f", [(50, 50, 1, 1), (50, 50, 1, 1), (50, 50, 1, 1), (50, 50, 1, 1)]),
+        ("40G C-f", [(44, 47, 4, 1), (44, 47, 4, 1), (45, 48, 4, 1), (42, 45, 4, 1)]),
+        ("44G C-f", [(48, 50, 3, 1), (48, 50, 3, 1), (50, 50, 1, 1), (46, 49, 4, 1)]),
+        ("4l C-f", [(9, 12, 4, 5), (10, 13, 4, 5), (11, 14, 4, 5), (34, 37, 4, 5)]),
+        ("G C-b", [(33, 39, 7, 1), (31, 38, 8, 1), (29, 37, 9, 1), (1, 32, 32, 1)]),
+        ("G C-b C-b", [(25, 31, 7, 1), (22, 29, 8, 1), (19, 27, 9, 1), (1, 32, 32, 1)]),
+        ("G 2 C-b", [(25, 31, 7, 1), (22, 29, 8, 1), (19, 27, 9, 1), (1, 32, 32, 1)]),
+        ("20G C-b", [(8, 14, 7, 1), (6, 13, 8, 1), (4, 12, 9, 1), (1, 20, 20, 1)]),
+        ("C-b", [(1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1)]),
+        ("C-f C-b", [(1, 7, 7, 1), (1, 8, 8, 1), (1, 9, 9, 1), (1, 32, 32, 1)]),
+        ("15G C-b", [(1, 7, 7, 1), (1, 8, 8, 1), (1, 9, 9, 1), (1, 15, 15, 1)]),
+        ("G C-b C-f", [(41, 44, 4, 1), (40, 43, 4, 1), (39, 42, 4, 1), (34, 37, 4, 1)]),
+        ("8G C-b", [(1, 7, 7, 1), (1, 8, 8, 1), (1, 8, 8, 1), (1, 8, 8, 1)]),
+        ("H", [(1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1)]),
+        ("3H", [(1, 3, 3, 1), (1, 3, 3, 1), (1, 3, 3, 1), (1, 3, 3, 1)]),
+        ("20G H", [(16, 19, 4, 1), (15, 18, 4, 1), (14, 17, 4, 1), (1, 1, 1, 1)]),
+        ("20G 3H", [(16, 19, 4, 1), (15, 18, 4, 1), (14, 17, 4, 1), (1, 3, 3, 1)]),
+        ("G H", [(41, 44, 4, 1), (40, 43, 4, 1), (39, 42, 4, 1), (16, 19, 4, 1)]),
+        ("G 5H", [(41, 45, 5, 1), (40, 44, 5, 1), (39, 43, 5, 1), (16, 20, 5, 1)]),
+        ("20G 30H", [(16, 22, 7, 1), (15, 22, 8, 1), (14, 22, 9, 1), (1, 30, 30, 1)]),
+        ("4H", [(1, 4, 4, 1), (1, 4, 4, 1), (1, 4, 4, 1), (1, 4, 4, 1)]),
+        ("5H", [(1, 5, 5, 1), (1, 5, 5, 1), (1, 5, 5, 1), (1, 5, 5, 1)]),
+        ("L", [(1, 7, 7, 1), (1, 8, 8, 1), (1, 9, 9, 1), (1, 32, 32, 1)]),
+        ("3L", [(1, 7, 7, 1), (1, 8, 8, 1), (1, 9, 9, 1), (1, 32, 32, 1)]),
+        ("20G L", [(16, 22, 7, 1), (15, 22, 8, 1), (14, 22, 9, 1), (1, 32, 32, 1)]),
+        ("20G 3L", [(16, 22, 7, 1), (15, 22, 8, 1), (14, 22, 9, 1), (1, 32, 32, 1)]),
+        ("G L", [(41, 50, 10, 1), (40, 50, 11, 1), (39, 50, 12, 1), (16, 50, 35, 1)]),
+        ("G 3L", [(41, 48, 8, 1), (40, 48, 9, 1), (39, 48, 10, 1), (16, 48, 33, 1)]),
+        ("20G 30L", [(16, 19, 4, 1), (15, 18, 4, 1), (14, 17, 4, 1), (1, 6, 6, 1)]),
+        ("M", [(1, 5, 5, 1), (1, 6, 6, 1), (1, 6, 6, 1), (1, 18, 18, 1)]),
+        ("20G M", [(16, 20, 5, 1), (15, 20, 6, 1), (14, 19, 6, 1), (1, 18, 18, 1)]),
+        ("G M", [(41, 45, 5, 1), (40, 45, 6, 1), (39, 44, 6, 1), (16, 33, 18, 1)]),
+        ("$ 20G H", [(16, 19, 4, 7), (15, 18, 4, 7), (14, 17, 4, 7), (1, 1, 1, 6)]),
+        ("G C-e C-e C-e C-e C-e j j C-d", [(46, 50, 5, 1), (45, 50, 6, 1), (44, 50, 7, 1), (21, 50, 30, 1)]),
+        ("G C-e C-e C-e C-e C-e j j C-u", [(41, 45, 5, 1), (40, 45, 6, 1), (38, 44, 7, 1), (4, 33, 30, 1)]),
+        ("G C-e C-e C-e C-e C-e j j C-f", [(50, 50, 1, 1), (50, 50, 1, 1), (50, 50, 1, 1), (50, 50, 1, 1)]),
+        ("G C-e C-e C-e C-e C-e j j C-b", [(38, 44, 7, 1), (36, 43, 8, 1), (34, 42, 9, 1), (1, 32, 32, 1)]),
+        ("G C-e C-e C-e C-e C-e j j H", [(46, 49, 4, 1), (45, 48, 4, 1), (44, 47, 4, 1), (21, 24, 4, 1)]),
+        ("G C-e C-e C-e C-e C-e j j M", [(46, 49, 4, 1), (45, 48, 4, 1), (44, 47, 4, 1), (21, 35, 15, 1)]),
+        ("G C-e C-e C-e C-e C-e j j L", [(46, 50, 5, 1), (45, 50, 6, 1), (44, 50, 7, 1), (21, 50, 30, 1)]),
+        ("G C-e C-e C-e C-e C-e j j 3 C-u", [(43, 47, 5, 1), (42, 47, 6, 1), (41, 47, 7, 1), (18, 47, 30, 1)]),
+        ("G C-e j j C-d", [(42, 50, 9, 1), (41, 50, 10, 1), (40, 50, 11, 1), (17, 50, 34, 1)]),
+        ("G C-e j j C-u", [(37, 43, 7, 1), (36, 43, 8, 1), (34, 42, 9, 1), (1, 32, 32, 1)]),
+        ("G C-e j j C-f", [(50, 50, 1, 1), (50, 50, 1, 1), (50, 50, 1, 1), (50, 50, 1, 1)]),
+        ("G C-e j j C-b", [(34, 40, 7, 1), (32, 39, 8, 1), (30, 38, 9, 1), (1, 32, 32, 1)]),
+        ("G C-e j j L", [(42, 50, 9, 1), (41, 50, 10, 1), (40, 50, 11, 1), (17, 50, 34, 1)]),
+        ("G C-e C-e C-e C-e C-e j j 2H", [(46, 49, 4, 1), (45, 48, 4, 1), (44, 47, 4, 1), (21, 24, 4, 1)]),
+        ("3 C-d resize:+2 gg C-d", [(7, 10, 4, 1), (7, 10, 4, 1), (8, 11, 4, 1), (14, 19, 6, 1)]),
+        ("3 C-d gg C-d", [(4, 7, 4, 1), (4, 7, 4, 1), (4, 7, 4, 1), (4, 7, 4, 1)]),
+        ("3 C-d resize:+2 resize:+0 gg C-d", [(6, 9, 4, 1), (6, 9, 4, 1), (7, 10, 4, 1), (16, 19, 4, 1)]),
+        ("1 C-d C-d", [(3, 6, 4, 1), (3, 6, 4, 1), (3, 6, 4, 1), (3, 6, 4, 1)]),
+    ] {
+        for (height, want) in [10, 11, 12, 35].into_iter().zip(want) {
+            let got = page_run(&text, W, height, keys, |_| {});
+            if got != want {
+                differences.push((keys, height, got, want));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "(keys, height, got, want)\n{}",
+        differences.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>().join("\n"));
+}
+
+/// `dH` `yL` and the rest under an operator, which Neovim does not
+/// correct for scrolloff, and `d` with a page motion, which it refuses.
+/// The last value is the line count after.
+#[test]
+fn page_operators_as_neovim() {
+    let text = fifty();
+    let mut differences = vec![];
+    for (keys, want) in [
+        ("20G dH", [(13, 16, 4, 45), (12, 15, 4, 44), (11, 14, 4, 43), (1, 1, 1, 30)]),
+        ("20G d3H", [(15, 18, 4, 47), (14, 17, 4, 46), (13, 16, 4, 45), (1, 3, 3, 32)]),
+        ("20G yL P", [(16, 20, 5, 56), (15, 20, 6, 56), (14, 20, 7, 56), (1, 20, 20, 66)]),
+        ("20G dL", [(16, 20, 5, 44), (15, 20, 6, 44), (14, 20, 7, 44), (1, 20, 20, 34)]),
+        ("20G dM", [(16, 20, 5, 49), (15, 20, 6, 49), (14, 19, 6, 48), (1, 18, 18, 47)]),
+        ("20G d C-d", [(16, 20, 5, 50), (15, 20, 6, 50), (14, 20, 7, 50), (1, 20, 20, 50)]),
+        ("20G d C-f", [(16, 20, 5, 50), (15, 20, 6, 50), (14, 20, 7, 50), (1, 20, 20, 50)]),
+        ("G dH", [(31, 40, 10, 40), (29, 39, 11, 39), (35, 38, 4, 38), (12, 15, 4, 15)]),
+        ("20G V H d", [(16, 19, 4, 48), (15, 18, 4, 47), (14, 17, 4, 46), (1, 1, 1, 30)]),
+        ("20G v L d", [(16, 20, 5, 48), (15, 20, 6, 48), (14, 20, 7, 48), (1, 20, 20, 38)]),
+        ("20G V C-d d", [(16, 20, 5, 44), (17, 20, 4, 44), (17, 20, 4, 43), (16, 20, 5, 32)]),
+        ("20G V C-f d", [(16, 20, 5, 42), (15, 20, 6, 42), (15, 20, 6, 42), (1, 20, 20, 32)]),
+    ] {
+        for (height, want) in [10, 11, 12, 35].into_iter().zip(want) {
+            let mut app = app_sized(&text, W, height + 5);
+            draw(&mut app);
+            for step in keys.split(' ') {
+                page_step(&mut app, height, step);
+                draw(&mut app);
+            }
+            let (top, row) = rows(&app);
+            let line = app.cache.borrow().row(top).unwrap().line();
+            let got = (line + 1, app.buffer.cursor.line + 1, row - top + 1, app.buffer.last_line() + 1);
+            if got != want {
+                differences.push((keys, height, got, want));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "(keys, height, got, want)\n{}",
+        differences.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>().join("\n"));
+}
+
+/// Long lines, wrapped at 80 columns in both editors: `wrap8` has a
+/// four-row line 8; `wrapmix` four, five, three and four rows at 12, 20,
+/// 30 and 46. Neovim scrolls by screen rows, then whole lines.
+#[test]
+fn page_motions_on_wrapped_lines_as_neovim() {
+    let make = |long: &[(usize, usize)]| -> String {
+        (1..=50).map(|i| match long.iter().find(|(l, _)| *l == i) {
+            Some((_, n)) => "abcdefghij".repeat(40)[..*n].to_string() + "\n",
+            None => format!("line {i}\n"),
+        }).collect()
+    };
+    let wrap8 = make(&[(8, 300)]);
+    let wrapmix = make(&[(12, 300), (20, 390), (30, 200), (46, 300)]);
+    let mut differences = vec![];
+    for (file, keys, want) in [
+        ("wrap8", "C-d", [(6, 9, 7, 1), (6, 9, 7, 1), (7, 9, 6, 1), (15, 18, 4, 1)]),
+        ("wrap8", "C-d C-d", [(9, 12, 4, 1), (8, 12, 8, 1), (10, 15, 6, 1), (16, 35, 20, 1)]),
+        ("wrap8", "C-d C-d C-d", [(14, 17, 4, 1), (10, 17, 8, 1), (16, 21, 6, 1), (16, 50, 35, 1)]),
+        ("wrap8", "2 C-d", [(3, 6, 4, 1), (3, 6, 4, 1), (3, 6, 4, 1), (3, 6, 4, 1)]),
+        ("wrap8", "2 C-d C-d", [(5, 8, 4, 1), (5, 8, 4, 1), (5, 8, 4, 1), (5, 8, 4, 1)]),
+        ("wrap8", "3 C-d C-d C-d", [(8, 11, 7, 7), (8, 11, 7, 7), (8, 11, 7, 7), (8, 11, 7, 7)]),
+        ("wrap8", "C-f", [(8, 9, 5, 1), (8, 9, 5, 1), (8, 9, 5, 1), (31, 34, 4, 1)]),
+        ("wrap8", "C-f C-f", [(13, 16, 4, 1), (14, 17, 4, 1), (15, 18, 4, 1), (50, 50, 1, 1)]),
+        ("wrap8", "G C-u", [(36, 42, 7, 1), (35, 42, 8, 1), (33, 41, 9, 1), (2, 30, 32, 1)]),
+        ("wrap8", "G C-u C-u", [(31, 37, 7, 1), (30, 37, 8, 1), (27, 35, 9, 1), (1, 13, 16, 1)]),
+        ("wrap8", "G C-u C-u C-u C-u C-u C-u C-u C-u", [(7, 10, 7, 1), (3, 7, 5, 6), (1, 1, 1, 1), (1, 1, 1, 1)]),
+        ("wrap8", "G C-b", [(33, 39, 7, 1), (31, 38, 8, 1), (29, 37, 9, 1), (1, 29, 32, 1)]),
+        ("wrap8", "G C-b C-b C-b C-b", [(9, 15, 7, 1), (7, 11, 8, 1), (2, 7, 6, 1), (1, 29, 32, 1)]),
+        ("wrap8", "H", [(1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1), (1, 1, 1, 1)]),
+        ("wrap8", "L", [(1, 4, 4, 1), (1, 7, 7, 1), (1, 7, 7, 1), (1, 29, 32, 1)]),
+        ("wrap8", "M", [(1, 4, 4, 1), (1, 6, 6, 1), (1, 6, 6, 1), (1, 15, 18, 1)]),
+        ("wrap8", "3L", [(1, 4, 4, 1), (1, 6, 6, 1), (1, 7, 7, 1), (1, 29, 32, 1)]),
+        ("wrap8", "5G C-d", [(6, 9, 7, 6), (6, 9, 7, 6), (7, 9, 6, 6), (15, 19, 5, 1)]),
+        ("wrap8", "6G C-d", [(6, 9, 7, 6), (6, 9, 7, 6), (7, 9, 6, 1), (15, 20, 6, 1)]),
+        ("wrap8", "8G C-d", [(8, 9, 5, 1), (8, 9, 5, 1), (8, 10, 6, 1), (15, 22, 8, 1)]),
+        ("wrap8", "8G 100l C-d", [(8, 10, 6, 7), (8, 10, 6, 7), (8, 11, 7, 7), (15, 23, 9, 7)]),
+        ("wrap8", "8G 170l C-d", [(8, 11, 7, 7), (8, 11, 7, 7), (8, 12, 8, 7), (15, 24, 10, 7)]),
+        ("wrap8", "8G $ C-d", [(9, 12, 4, 7), (8, 12, 8, 7), (8, 13, 9, 7), (15, 25, 11, 7)]),
+        ("wrap8", "12G C-u", [(7, 9, 6, 6), (3, 7, 5, 6), (1, 7, 7, 6), (1, 1, 1, 1)]),
+        ("wrap8", "12G 5l C-u", [(7, 9, 6, 6), (3, 7, 5, 6), (1, 7, 7, 6), (1, 1, 1, 6)]),
+        ("wrap8", "10G C-u", [(2, 7, 6, 1), (1, 7, 7, 1), (1, 7, 7, 1), (1, 1, 1, 1)]),
+        ("wrap8", "13G zt H", [(10, 13, 4, 1), (10, 13, 4, 1), (10, 13, 4, 1), (10, 13, 4, 1)]),
+        ("wrap8", "13G zt L", [(10, 16, 7, 1), (10, 17, 8, 1), (10, 18, 9, 1), (10, 41, 32, 1)]),
+        ("wrap8", "13G zt M", [(10, 14, 5, 1), (10, 15, 6, 1), (10, 15, 6, 1), (10, 27, 18, 1)]),
+        ("wrap8", "13G zt C-u", [(8, 9, 5, 6), (8, 9, 5, 6), (7, 9, 6, 6), (1, 1, 1, 1)]),
+        ("wrap8", "13G zt C-b", [(5, 8, 4, 1), (4, 8, 5, 1), (3, 8, 6, 1), (1, 29, 32, 1)]),
+        ("wrap8", "13G zt C-d", [(15, 18, 4, 1), (15, 18, 4, 1), (16, 19, 4, 1), (16, 30, 15, 1)]),
+        ("wrap8", "13G zt C-f", [(18, 21, 4, 1), (19, 22, 4, 1), (20, 23, 4, 1), (43, 46, 4, 1)]),
+        ("wrap8", "13G zt C-u C-u", [(3, 7, 5, 6), (3, 7, 5, 6), (1, 6, 6, 6), (1, 1, 1, 1)]),
+        ("wrapmix", "C-d", [(6, 9, 4, 1), (6, 9, 4, 1), (7, 10, 4, 1), (15, 18, 4, 1)]),
+        ("wrapmix", "C-d C-d", [(11, 13, 6, 7), (11, 13, 6, 7), (12, 13, 5, 7), (21, 30, 11, 81)]),
+        ("wrapmix", "C-d C-d C-d", [(13, 16, 4, 7), (13, 16, 4, 7), (15, 19, 5, 7), (21, 46, 28, 1)]),
+        ("wrapmix", "C-d C-d C-d C-d", [(18, 20, 4, 160), (18, 21, 8, 7), (20, 21, 6, 7), (21, 50, 35, 1)]),
+        ("wrapmix", "C-d C-d C-d C-d C-d C-d", [(21, 26, 6, 7), (26, 29, 4, 7), (28, 31, 6, 7), (21, 50, 35, 1)]),
+        ("wrapmix", "C-f", [(9, 12, 4, 1), (10, 13, 7, 1), (11, 13, 6, 1), (27, 30, 4, 1)]),
+        ("wrapmix", "C-f C-f", [(14, 16, 3, 1), (16, 19, 4, 1), (18, 21, 8, 1), (50, 50, 1, 1)]),
+        ("wrapmix", "C-f C-f C-f", [(20, 21, 6, 1), (21, 24, 4, 1), (24, 27, 4, 1), (50, 50, 1, 1)]),
+        ("wrapmix", "C-f C-f C-f C-f C-f", [(30, 31, 4, 1), (37, 40, 4, 1), (42, 45, 4, 1), (50, 50, 1, 1)]),
+        ("wrapmix", "G C-u", [(39, 42, 4, 7), (38, 42, 5, 7), (36, 42, 7, 7), (11, 33, 32, 1)]),
+        ("wrapmix", "G C-u C-u", [(34, 37, 4, 7), (33, 37, 5, 7), (31, 37, 7, 7), (1, 20, 25, 161)]),
+        ("wrapmix", "G C-u C-u C-u C-u", [(28, 31, 6, 7), (25, 29, 5, 7), (21, 27, 7, 7), (1, 1, 1, 1)]),
+        ("wrapmix", "G C-b", [(36, 42, 7, 1), (34, 41, 8, 1), (32, 40, 9, 1), (1, 25, 32, 1)]),
+        ("wrapmix", "G C-b C-b", [(30, 34, 7, 1), (27, 32, 8, 1), (24, 30, 7, 1), (1, 25, 32, 1)]),
+        ("wrapmix", "G C-b C-b C-b", [(22, 26, 5, 1), (21, 26, 6, 1), (18, 22, 9, 1), (1, 25, 32, 1)]),
+        ("wrapmix", "25G H", [(21, 24, 4, 1), (21, 24, 4, 1), (21, 24, 4, 1), (1, 1, 1, 1)]),
+        ("wrapmix", "25G L", [(21, 26, 6, 1), (21, 26, 6, 1), (21, 29, 9, 1), (1, 25, 32, 1)]),
+        ("wrapmix", "25G M", [(21, 25, 5, 1), (21, 25, 5, 1), (21, 26, 6, 1), (1, 15, 18, 1)]),
+        ("wrapmix", "G H", [(44, 47, 7, 1), (43, 46, 4, 1), (42, 45, 4, 1), (21, 24, 4, 1)]),
+        ("wrapmix", "G L", [(44, 50, 10, 1), (43, 50, 11, 1), (42, 50, 12, 1), (21, 50, 35, 1)]),
+        ("wrapmix", "G M", [(44, 47, 7, 1), (43, 46, 4, 1), (42, 46, 5, 1), (21, 36, 18, 1)]),
+        ("wrapmix", "G 3L", [(44, 48, 8, 1), (43, 48, 9, 1), (42, 48, 10, 1), (21, 48, 33, 1)]),
+        ("wrapmix", "15G 3H", [(12, 14, 6, 1), (11, 13, 6, 1), (10, 13, 7, 1), (1, 3, 3, 1)]),
+        ("wrapmix", "15G L", [(12, 15, 7, 1), (11, 15, 8, 1), (10, 15, 9, 1), (1, 25, 32, 1)]),
+        ("wrapmix", "25G zt C-u", [(21, 24, 4, 1), (21, 24, 4, 1), (20, 21, 6, 7), (12, 13, 5, 7)]),
+        ("wrapmix", "25G zt C-d", [(27, 30, 4, 1), (27, 30, 4, 1), (28, 31, 6, 7), (22, 40, 21, 1)]),
+        ("wrapmix", "25G zt C-b", [(18, 20, 3, 1), (17, 20, 4, 1), (16, 20, 5, 1), (1, 25, 32, 1)]),
+        ("wrapmix", "25G zt C-f", [(30, 31, 4, 1), (30, 31, 4, 1), (30, 31, 4, 1), (50, 50, 1, 1)]),
+    ] {
+        let text = if file == "wrap8" { &wrap8 } else { &wrapmix };
+        for reveal in ["insert", "cursor"] {
+            for (height, want) in [10, 11, 12, 35].into_iter().zip(want) {
+                let got = page_run(text, 84, height, keys, |app| {
+                    app.config.layout.measure = 80;
+                    app.config.layout.reveal = reveal.into();
+                });
+                if got != want {
+                    differences.push((file, reveal, keys, height, got, want));
+                }
+            }
+        }
+    }
+    assert!(differences.is_empty(), "(file, reveal, keys, height, got, want)\n{}",
+        differences.iter().map(|d| format!("{d:?}")).collect::<Vec<_>>().join("\n"));
+}
+
+/// Every kind of row, both reveal settings: `Ctrl-d` and `Ctrl-f` reach the
+/// last line and `Ctrl-u` and `Ctrl-b` the first, each key leaving the
+/// cursor in a view the next frame keeps; `H` `M` `L` move only the cursor.
+#[test]
+fn page_keys_through_every_kind_of_row() {
+    let ctrl = |app: &mut App, c: char| {
+        app.absorb(CtEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)));
+        app.sync_after_input();
+    };
+    let mut problems = vec![];
+    for reveal in ["insert", "cursor"] {
+        for (name, mut app) in cases(reveal) {
+            draw(&mut app);
+            feed(&mut app, "gg");
+            draw(&mut app);
+            for key in ['d', 'u', 'f', 'b'] {
+                let mut steps = 0;
+                loop {
+                    let before = (rows(&app), app.buffer.cursor);
+                    ctrl(&mut app, key);
+                    draw(&mut app);
+                    let (top, row) = rows(&app);
+                    let (height, _) = window(&app);
+                    if row < top || row >= top + height {
+                        problems.push(format!("{reveal} {name} C-{key}: cursor row {row} outside {top}+{height}"));
+                    }
+                    draw(&mut app);
+                    if rows(&app).0 != top {
+                        problems.push(format!("{reveal} {name} C-{key}: redraw moved {top} to {}", rows(&app).0));
+                    }
+                    steps += 1;
+                    if (rows(&app), app.buffer.cursor) == before || steps > 300 {
+                        break;
+                    }
+                }
+                // Down ends on the last row of text, up with the first row
+                // on top (`Ctrl-b` leaves the cursor at the bottom).
+                let (top, row) = rows(&app);
+                let end = app.cache.borrow().line_rows(app.buffer.last_line()).1;
+                let done = match key {
+                    'd' | 'f' => row >= end || app.buffer.cursor.line == app.buffer.last_line(),
+                    'u' => top == 0 && row <= app.cache.borrow().line_rows(0).1,
+                    _ => top == 0,
+                };
+                if !done {
+                    problems.push(format!("{reveal} {name} C-{key}: stopped at {top}, {row} (end {end}) after {steps}"));
+                }
+            }
+            feed(&mut app, "gg");
+            draw(&mut app);
+            for _ in 0..3 {
+                ctrl(&mut app, 'd');
+                draw(&mut app);
+            }
+            for keys in ["H", "M", "L", "3H", "2L"] {
+                let top = rows(&app).0;
+                feed(&mut app, keys);
+                draw(&mut app);
+                let (after, row) = rows(&app);
+                let (height, _) = window(&app);
+                if row < after || row >= after + height {
+                    problems.push(format!("{reveal} {name} {keys}: cursor row {row} outside {after}+{height}"));
+                }
+                if after != top && name != "a fold" {
+                    problems.push(format!("{reveal} {name} {keys}: view moved {top} to {after}"));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

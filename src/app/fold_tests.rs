@@ -491,17 +491,20 @@ fn half_pages_count_a_fold_as_one_line() {
     feed(&mut app, "zc");
     goto(&mut app, 0);
     let half = app.viewport_height() / 2;
+    let off = usize::from(app.config.editor.scroll_off);
     ctrl(&mut app, 'd');
-    // intro → parent (the fold) → after 0 … : `half` shown lines.
-    assert_eq!(line(&app), 41 + half - 1);
+    // intro → parent (the fold) → after 0 … : the view and the cursor move
+    // `half` shown lines, then `scroll_off` in from the top, as Neovim's.
+    assert_eq!(line(&app), 41 + half - 1 + off);
     assert_eq!(folds(&app), [(1, 41)], "the fold stays closed");
     ctrl(&mut app, 'u');
-    assert_eq!(line(&app), 0);
+    assert_eq!(line(&app), 41 + off - 1);
     assert_eq!(folds(&app), [(1, 41)]);
-    // From just above the fold, Ctrl-d crosses it rather than landing in it.
+    // From the fold, Ctrl-d crosses it rather than landing in it, and
+    // the view moving with it keeps `scroll_off` above the cursor.
     goto(&mut app, 1);
     ctrl(&mut app, 'd');
-    assert_eq!(line(&app), 41 + half);
+    assert_eq!(line(&app), 41 + half - 1 + off);
     assert_eq!(folds(&app), [(1, 41)]);
 }
 

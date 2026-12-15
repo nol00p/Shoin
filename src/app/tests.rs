@@ -9279,7 +9279,8 @@ fn screen_paging_and_linewise_operators_keep_the_column_as_neovim() {
     let mut misses = sticky_misses(
         &text,
         &[
-            ("015l\u{4}\u{15}", "", (0, 15)),
+            // `scroll_off` lines down: Ctrl-u scrolls back the rows Ctrl-d did.
+            ("015l\u{4}\u{15}", "", (3, 15)),
             ("015ldd", "", (0, 15)),
             ("05j15ldd", "", (5, 1)),
             ("05j15lddj", "", (6, 1)),

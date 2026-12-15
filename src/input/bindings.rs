@@ -321,16 +321,19 @@ fn motion_by_name(name: &str) -> Option<Motion> {
 pub struct Command {
     pub action: Action,
     pub count: usize,
+    /// Whether a count was typed: `1 Ctrl-d` sets 'scroll' to one, a
+    /// bare `Ctrl-d` uses it.
+    pub counted: bool,
     pub register: Option<char>,
 }
 
 impl Command {
     pub fn new(action: Action, count: usize, register: Option<char>) -> Command {
-        Command { action, count, register }
+        Command { action, count, counted: false, register }
     }
 
     /// A command with no count or register — what a bare config binding fires.
     pub fn bare(action: Action) -> Command {
-        Command { action, count: 1, register: None }
+        Command { action, count: 1, counted: false, register: None }
     }
 }

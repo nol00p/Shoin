@@ -423,6 +423,10 @@ pub struct App {
     /// change height between frames. Edit mode only; read-only mode keeps
     /// its own (`reading`).
     pub(crate) scroll_anchors: RefCell<HashMap<PaneId, frame::ScrollAnchor>>,
+    /// Each pane's Neovim 'scroll', the rows `Ctrl-d` and `Ctrl-u` move,
+    /// set by their count, with the text height it was set at: half the
+    /// height again once that changes, as a resize resets it in Neovim.
+    half_page: HashMap<PaneId, (usize, usize)>,
     pub(crate) mermaid_revision: u64,
     export_result: Option<std::sync::mpsc::Receiver<anyhow::Result<crate::export::Completed>>>,
     /// Where the last frame put its pictures. Filled while the frame is built
@@ -1074,6 +1078,7 @@ impl App {
             image_payloads: RefCell::default(),
             mermaid: RefCell::default(),
             scroll_anchors: RefCell::default(),
+            half_page: HashMap::new(),
             mermaid_revision: 0,
             export_result: None,
             painted: std::cell::RefCell::new((Vec::new(), (0, 0))),
@@ -1442,6 +1447,9 @@ impl App {
                 self.needs_redraw = true;
             }
             CtEvent::Resize(w, h) => {
+                if h != self.term_size.1 {
+                    self.half_page.clear();
+                }
                 self.term_size = (w, h);
                 self.resize_panes(true);
                 self.needs_redraw = true;
@@ -1808,16 +1816,9 @@ impl App {
             }
             Action::Move(m) => {
                 self.remember_find(m);
-                if !self.move_drawn_screen(m) {
-                    let m = self.resolve_screen_motion(m);
+                if !self.page_move(m, count, cmd.counted) && !self.move_drawn_screen(m) {
+                    let m = self.resolve_screen_motion(m, count);
                     self.move_by(m, count);
-                }
-                if !self.view && !self.config.layout.typewriter && matches!(m,
-                    Motion::HalfPageDown | Motion::HalfPageUp | Motion::PageDown | Motion::PageUp |
-                    Motion::ScreenTop | Motion::ScreenMiddle | Motion::ScreenBottom)
-                {
-                    self.active = self.active_set(self.anchor);
-                    frame::place_screen_motion(self, Rect::new(0, 0, self.term_size.0, self.term_size.1));
                 }
             }
             Action::Operator { op, target } => {
@@ -1930,14 +1931,71 @@ impl App {
         }
     }
 
+    /// `Ctrl-d` `Ctrl-u` `Ctrl-f` `Ctrl-b` `H` `M` `L` as Neovim makes
+    /// them ([`frame::page_motion`]): the view moves by rows and the cursor
+    /// with it. Typewriter and read-only mode tie the view to the cursor
+    /// and keep their own. True when `m` was one of them; a motion that
+    /// would move nothing changes nothing, where Neovim beeps.
+    fn page_move(&mut self, m: Motion, count: usize, counted: bool) -> bool {
+        let Some(motion) = self.page_motion_of(m, count, counted) else { return false };
+        let area = Rect::new(0, 0, self.term_size.0, self.term_size.1);
+        let Some(landing) = frame::page_motion(self, area, motion, false) else { return true };
+        self.buffer.cursor = landing.cursor;
+        self.keep_drawn_row(landing.kept);
+        if landing.kept.is_none() {
+            self.rest_after_move(m);
+        }
+        self.visual_goal_on_break();
+        self.visual_onto_line_break();
+        true
+    }
+
+    /// The [`frame::PageMotion`] `m` is outside typewriter and read-only
+    /// mode. A count to `Ctrl-d` or `Ctrl-u` sets the pane's 'scroll'.
+    fn page_motion_of(&mut self, m: Motion, count: usize, counted: bool) -> Option<frame::PageMotion> {
+        if self.view || self.config.layout.typewriter {
+            return None;
+        }
+        Some(match m {
+            Motion::HalfPageDown | Motion::HalfPageUp => {
+                let area = Rect::new(0, 0, self.term_size.0, self.term_size.1);
+                let height = frame::text_height(self, area)?;
+                let rows = if counted {
+                    let rows = count.min(height);
+                    self.half_page.insert(self.focus_pane, (rows, height));
+                    rows
+                } else {
+                    match self.half_page.get(&self.focus_pane) {
+                        Some(&(rows, at)) if at == height => rows,
+                        _ => (height / 2).max(1),
+                    }
+                };
+                frame::PageMotion::Half { down: m == Motion::HalfPageDown, rows }
+            }
+            Motion::PageDown | Motion::PageUp => frame::PageMotion::Page { down: m == Motion::PageDown, count },
+            Motion::ScreenTop => frame::PageMotion::Top(count),
+            Motion::ScreenMiddle => frame::PageMotion::Middle,
+            Motion::ScreenBottom => frame::PageMotion::Bottom(count),
+            _ => return None,
+        })
+    }
+
     /// `H`/`M`/`L` name a line by where it sits on SCREEN, so they can only be
     /// resolved here, where the viewport is known. Everything else passes
-    /// through untouched.
-    fn resolve_screen_motion(&self, m: Motion) -> Motion {
+    /// through untouched. Under an operator, as `dH`, Neovim takes the line
+    /// at the edge itself, without `scroll_off`.
+    fn resolve_screen_motion(&mut self, m: Motion, count: usize) -> Motion {
         let want = match m {
             Motion::ScreenTop | Motion::ScreenMiddle | Motion::ScreenBottom => m,
             other => return other,
         };
+        if let Some(motion) = self.page_motion_of(m, count, false) {
+            let area = Rect::new(0, 0, self.term_size.0, self.term_size.1);
+            return match frame::page_motion(self, area, motion, true) {
+                Some(landing) => Motion::GotoLine(landing.line),
+                None => Motion::GotoLine(self.buffer.cursor.line),
+            };
+        }
         let area = Rect {
             x: 0,
             y: 0,
@@ -1966,8 +2024,11 @@ impl App {
                     self.apply_operator(op, m, n);
                 }
             }
+            // `dCtrl-d`: Neovim refuses a page motion under an operator.
+            Target::Motion(Motion::HalfPageDown | Motion::HalfPageUp | Motion::PageDown | Motion::PageUp)
+                if !self.view && !self.config.layout.typewriter => {}
             Target::Motion(m) => {
-                let m = self.resolve_screen_motion(m);
+                let m = self.resolve_screen_motion(m, count);
                 let Some(count) = self.fold_count(m, count) else { return };
                 self.apply_operator(op, m, count);
             }
