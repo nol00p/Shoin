@@ -1699,7 +1699,7 @@ impl App {
         let area = Rect { x: 0, y: 0, width: self.term_size.0, height: self.term_size.1 };
         let Some(top) = frame::cursor_line_at(self, area, to) else { return };
         if let Some(pane) = self.focused_pane() {
-            pane.scroll.set(top);
+            pane.scroll.top.set(top);
         }
     }
 
@@ -1770,6 +1770,13 @@ impl App {
                 if !self.move_drawn_screen(m) {
                     let m = self.resolve_screen_motion(m);
                     self.move_by(m, count);
+                }
+                if !self.view && !self.config.layout.typewriter && matches!(m,
+                    Motion::HalfPageDown | Motion::HalfPageUp | Motion::PageDown | Motion::PageUp |
+                    Motion::ScreenTop | Motion::ScreenMiddle | Motion::ScreenBottom)
+                {
+                    self.active = self.active_set(self.anchor);
+                    frame::place_screen_motion(self, Rect::new(0, 0, self.term_size.0, self.term_size.1));
                 }
             }
             Action::Operator { op, target } => {

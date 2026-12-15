@@ -556,7 +556,7 @@ fn eof_margin_after_resize() {
     draw(&mut app);
     app.term_size = (W, H);
     draw(&mut app);
-    assert_eq!(rows(&app), (16, 19));
+    assert_eq!(rows(&app), (5, 19));
 }
 
 #[test]
@@ -831,17 +831,17 @@ fn ordinary_scroll_back_to_last_line() {
     draw(&mut app);
     feed(&mut app, "G");
     draw(&mut app);
-    assert_eq!(rows(&app), (43, 49));
+    assert_eq!(rows(&app), (40, 49));
     app.absorb(CtEvent::Key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL)));
     draw(&mut app);
-    assert_eq!(rows(&app), (42, 48));
+    assert_eq!(rows(&app), (39, 45));
     feed(&mut app, "G");
     draw(&mut app);
-    assert_eq!(rows(&app), (43, 49));
+    assert_eq!(rows(&app), (40, 49));
 }
 
-/// Outside the borrowed top margin, main keeps the old top between
-/// the two scroll_off bounds, even if the window shows filler.
+/// Mix explicit scrolling with ordinary single-line steps, G, gg and 5k.
+/// Only explicit scrolling can start a view past the last full screen.
 #[test]
 fn ordinary_scroll_matches_margin_rule() {
     let mut seed = 229_u32;
@@ -869,8 +869,169 @@ fn ordinary_scroll_matches_margin_rule() {
             }
             draw(&mut app);
             let (got, row) = rows(&app);
-            top = top.min(row.saturating_sub(pad)).max((row + pad + 1).saturating_sub(h));
+            let full = 50 - h;
+            if action >= 5 {
+                if top + pad >= row + (h / 2 - 1) {
+                    top = row.saturating_sub((h - 1) / 2).min(full);
+                } else if top + pad > row {
+                    top = row.saturating_sub(pad);
+                } else if top < full {
+                    top = top.max((row + pad + 1).saturating_sub(h)).min(full);
+                }
+            }
             assert_eq!(got, top, "height {h}, step {step}, action {action}");
         }
     }
+}
+
+/// One-based tops from Neovim 0.11.5 --clean -n, scrolloff=3.
+/// Spaces separate frames. Columns are 10, 11, 12 and 35 text rows.
+#[test]
+fn cursor_placement_as_neovim() {
+    let text: String = (1..=50).map(|i| match i {
+        21 | 39 => "\n".into(),
+        20 | 38 => format!("line {i} hit\n"),
+        _ => format!("line {i}\n"),
+    }).collect();
+    let mut differences = vec![];
+    for (keys, tops) in [
+        ("G", [41, 40, 39, 16]),
+        ("G gg", [1, 1, 1, 1]),
+        ("20G", [16, 15, 14, 1]),
+        ("46G", [41, 40, 39, 15]),
+        ("14G", [8, 7, 6, 1]),
+        ("15G", [9, 8, 7, 1]),
+        ("16G", [11, 9, 8, 1]),
+        ("17G", [12, 10, 9, 1]),
+        ("18G", [13, 13, 10, 1]),
+        ("19G", [15, 14, 13, 1]),
+        ("G 38G", [34, 33, 35, 16]),
+        ("G 40G", [36, 37, 37, 16]),
+        ("G 41G", [38, 38, 38, 16]),
+        ("G 42G", [39, 39, 39, 16]),
+        ("G 44G", [41, 40, 39, 16]),
+        ("G 45G", [41, 40, 39, 16]),
+        ("G 46G", [41, 40, 39, 16]),
+        ("G 4k k", [41, 40, 39, 16]),
+        ("7G j", [2, 1, 1, 1]),
+        ("19j", [16, 15, 14, 1]),
+        ("G 19k", [27, 26, 26, 16]),
+        ("/hit\r n", [34, 33, 33, 7]),
+        ("/hit\r n N", [16, 15, 15, 7]),
+        ("}", [17, 16, 15, 1]),
+        ("G {", [35, 34, 36, 16]),
+        // Neovim leaves one ~ after dd (41, 40, 39, 16). Fill the pane.
+        ("G dd", [40, 39, 38, 15]),
+        ("G dd u", [41, 40, 39, 16]),
+        ("G o", [42, 41, 40, 17]),
+        ("20G resize", [15, 14, 13, 1]),
+        ("G resize", [39, 38, 37, 14]),
+        ("j crossing", [2, 2, 2, 2]),
+        ("k crossing", [40, 39, 38, 15]),
+    ] {
+        for (height, want) in [10, 11, 12, 35].into_iter().zip(tops) {
+            let mut app = app_sized(&text, W, height + 5);
+            draw(&mut app);
+            let sequence = match keys {
+                "j crossing" => format!("{}G j", height - 3),
+                "k crossing" => format!("G {}G k", 54 - height),
+                _ => keys.to_string(),
+            };
+            for step in sequence.split(' ') {
+                if step == "resize" {
+                    app.absorb(CtEvent::Resize(W, height + 7));
+                } else {
+                    feed(&mut app, step);
+                }
+                draw(&mut app);
+            }
+            let got = rows(&app).0 + 1;
+            if got != want {
+                differences.push((keys, height, got, want));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{differences:?}");
+}
+
+/// A four-row line at different positions relative to the cursor. Neovim
+/// shows part of it at the bottom, but skips it if it cannot fit above.
+#[test]
+fn placement_with_wraps() {
+    for reveal in ["insert", "cursor"] {
+        for (wrapped, keys, first) in [
+            (9, "7G", 1), (9, "8G", 3), (9, "9G", 6), (9, "10G", 7),
+            (16, "20G", 17), (20, "20G", 17), (45, "G", 44), (50, "G", 44),
+        ] {
+            let text: String = (1..=50).map(|i| {
+                if i == wrapped { "x".repeat(280) + "\n" } else { format!("line {i}\n") }
+            }).collect();
+            let mut app = app_sized(&text, W, 15);
+            app.config.layout.reveal = reveal.into();
+            draw(&mut app);
+            assert_eq!(app.cache.borrow().line_span(wrapped - 1).len(), 4);
+            feed(&mut app, keys);
+            for _ in 0..2 {
+                draw(&mut app);
+                let top = rows(&app).0;
+                assert_eq!(top, app.cache.borrow().line_rows(first - 1).0, "{reveal}, {wrapped}, {keys}");
+            }
+        }
+    }
+}
+
+#[test]
+fn placement_uses_configured_scroll_off() {
+    for (off, keys, top) in [(0, "20G", 15), (1, "10G", 2), (5, "17G", 13), (999, "7G", 3)] {
+        let mut app = app_sized(&lines("line", 50), W, 15);
+        app.config.editor.scroll_off = off;
+        draw(&mut app);
+        feed(&mut app, keys);
+        draw(&mut app);
+        assert_eq!(rows(&app).0 + 1, top, "{off}, {keys}");
+    }
+}
+
+#[test]
+fn placement_counts_drawn_rows() {
+    let dir = std::env::temp_dir().join(format!("shoin-placement-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("frag.md"), lines("fragment", 30)).unwrap();
+    for reveal in ["insert", "cursor"] {
+        for tail in [
+            tall_math(30),
+            "| x | y |\n|---|---|\n| a | b |".into(),
+            "```mermaid\ngraph TD\nA-->B\n```".into(),
+            "![[frag]]".into(),
+        ] {
+            let file = dir.join("host.md");
+            std::fs::write(&file, format!("{}\n{tail}", lines("line", 30))).unwrap();
+            let mut config = Config::default();
+            config.layout.reveal = reveal.into();
+            let mut app = App::new(config, Some(file), None).unwrap();
+            app.term_size = (W, 15);
+            app.embed_mode = crate::transclude::Mode::Full;
+            app.config.markdown.mermaid_renderer = Some("merman".into());
+            *app.mermaid.get_mut() = crate::render::diagrams::Diagrams::stub(
+                |_| crate::render::mermaid::RenderState::Ready(lines("row", 30).lines().map(String::from).collect()),
+                Default::default(),
+            );
+            draw(&mut app);
+            for _ in 0..2 {
+                feed(&mut app, "G");
+                draw(&mut app);
+                if app.mermaid.get_mut().complete() {
+                    app.mermaid_revision += 1;
+                    draw(&mut app);
+                }
+            }
+            let end = app.cache.borrow().line_rows(app.buffer.last_line()).1;
+            assert_eq!(rows(&app), (end - 9, end), "{reveal}, {tail}");
+            feed(&mut app, "15k");
+            draw(&mut app);
+            let (top, cursor) = rows(&app);
+            assert_eq!(cursor - top, 4, "{reveal}, {tail}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

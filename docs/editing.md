@@ -230,6 +230,16 @@ middle or the bottom of the pane. The cursor stays where it is.
   along. A fold whose first line stops being
   a list item or a heading goes away; changing a heading's level changes how
   far its section reaches.
+- Small cursor moves scroll just far enough to keep `scroll_off` rows
+  in view on either side. Longer jumps center the cursor. A jump down
+  can travel farther than a jump up before the view centers.
+  Near the end of the file, `G` fills the pane with text from above.
+  In a ten-row pane with `scroll_off` set to 3, jumping from the first
+  line to line 20 shows lines 16 through 25.
+- Wrapped lines count by screen rows. Part of a line can show at the
+  bottom. When a jump would put only the end of a wrapped line at the
+  top, Shoin starts with the next line. Lines taller than the pane and
+  drawn blocks can scroll a row at a time.
 - In a file longer than the pane, `Ctrl-e` and the wheel can bring the
   last line to the top. The cursor follows it there even with `scroll_off`
   set. Moving along that line or searching within it keeps it on top.

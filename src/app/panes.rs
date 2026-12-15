@@ -20,7 +20,7 @@ impl App {
     pub(super) fn resize_panes(&self, terminal: bool) {
         for (id, rect) in self.layout.geometry(self.pane_area()).panes {
             if let Some(pane) = self.layout.pane(id) {
-                frame::resize_eof(self, pane, rect, terminal);
+                frame::resize_view(self, pane, rect, terminal);
             }
         }
     }

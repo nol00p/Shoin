@@ -543,11 +543,14 @@ fn wheel_cursor_in_view(app: &App) -> bool {
     let height = (lay.height as usize).max(1);
     let pad = (app.config.editor.scroll_off as usize).min((height - 1) / 2);
     let cache = app.cache.borrow();
-    let (top, row, total) = (app.scroll_hint(), frame::shown_row(app), cache.total_rows());
+    let (top, row) = (app.scroll_hint(), frame::shown_row(app));
+    // A final newline contributes a cache row. It only needs space in
+    // the pane when Insert actually puts the caret there.
+    let total = (cache.line_rows(app.buffer.last_line()).1 + 1).max(row + 1);
     let end = frame::scroll_limit(app, &cache, app.buffer.last_line(), height);
     let lo = if top == 0 { 0 } else { (top + pad).min(end) };
     let hi = top + height - 1 - pad;
-    top <= row && lo <= row && (row <= hi || top + height >= total)
+    (top..top + height).contains(&row) && lo <= row && (row <= hi || top + height >= total)
 }
 
 /// Read-only mode's view of the focused pane: the row it starts at and the
