@@ -51,6 +51,12 @@
   folding or resizing brings the margin back where Neovim puts it: a
   short pane is refilled from above, so `k` from the last line alone
   centres the cursor as Neovim does (#225, #229).
+- After a jump, search, edit or resize the view is placed as Neovim
+  places it: a short move scrolls just enough to keep `scroll_off`, a
+  long one centres the cursor, and `G` fills the pane instead of leaving
+  three empty rows below the last line. Deleting lines at the end leaves
+  the empty rows, as in Neovim, and keys typed ahead give the same view
+  as typed one by one (#231).
 
 **Display**
 
