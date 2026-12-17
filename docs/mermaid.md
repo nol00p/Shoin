@@ -9,11 +9,11 @@ Shoin passes other families through to Merman. Their output depends on the
 installed Merman version.
 
 <p align="center">
-  <img src="media/mermaid.gif" alt="A note with a flowchart and a sequence diagram drawn as text; the cursor entering a fence shows its Mermaid source, and a message added to the sequence diagram appears in it once the cursor leaves" width="800">
+  <img src="media/mermaid.gif" alt="A note with a flowchart and a sequence diagram drawn as text; the cursor moves over the flowchart, Insert mode shows its Mermaid source, and a message added to the sequence diagram appears in it on Esc" width="800">
 </p>
 
 <p align="center">
-  <img src="media/mermaid-pictures.gif" alt="A note with a state diagram and an ER diagram drawn as pictures; the cursor entering a fence shows its Mermaid source, and a field added to the ER diagram appears in the picture once the cursor leaves" width="800">
+  <img src="media/mermaid-pictures.gif" alt="A note with a state diagram and an ER diagram drawn as pictures; the cursor moves over the state diagram, Insert mode shows its Mermaid source, and a field added to the ER diagram appears in the picture on Esc" width="800">
 </p>
 
 ## Enable previews
