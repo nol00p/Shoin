@@ -62,6 +62,10 @@
   `Ctrl-u` move until the pane's height changes, `3H` and `2L` count
   from the edges, `dH` reaches the top line, and wrapped lines and drawn
   blocks count by screen rows (#234).
+- `Ctrl-e` and `Ctrl-y` scroll by whole lines and keep the cursor's
+  column, and `Ctrl-e` at the end leaves the cursor on the last line.
+  Jumps, `zt`, `zz`, `zb`, resizing and splitting place wrapped lines
+  and lines taller than the pane as Neovim does (#240).
 
 **Display**
 
