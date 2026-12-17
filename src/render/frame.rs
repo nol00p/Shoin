@@ -370,16 +370,6 @@ fn render_pane(
     let bg = app.theme.background.to_ratatui();
     let doc = app.docs.get(pane.doc)?;
 
-    // Nothing opened and nothing typed: draw the start screen instead of an
-    // empty measure, and return no caret — there is nothing yet to point at,
-    // and a block sitting on the artwork would be the only thing in the room.
-    // The first keystroke makes `splash::active` false and the pane renders
-    // normally from the very same frame.
-    if splash::active(app) {
-        splash::render(frame, app, rect);
-        return None;
-    }
-
     // The status line already has its row reserved out of `pane_area`.
     let mut lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
     // Zero when numbers are off, or when the margin has no room for them —
@@ -399,6 +389,14 @@ fn render_pane(
     // every frame, which reads as the viewport jumping around on navigation
     // instead of scrolling smoothly.
     remember_top(app, &cache, pane, scroll, shown_row, lay.height);
+
+    // Undoing the first insertion can bring the start screen back.
+    // Keep the empty buffer's view current even when we hide its caret.
+    if splash::active(app) {
+        splash::render(frame, app, rect);
+        return None;
+    }
+
     cache.request_mermaid(app, doc, top..top + usize::from(lay.height), mermaid_limit);
 
     let text_area = Rect {

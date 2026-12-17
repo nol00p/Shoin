@@ -1598,3 +1598,60 @@ fn page_keys_through_every_kind_of_row() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+#[test]
+fn shrinking_buffer_places_view_like_neovim() {
+    // Neovim 0.11.5, scrolloff=3. One-based (top, cursor) at 10, 12
+    // and 35 text rows. The initial insertion is itself undoable.
+    let text = "line\n".repeat(80);
+    for (keys, expected) in [
+        ("30G u u G j", [(1, 1); 3]),
+        ("30G u C-r G", [(71, 80), (69, 80), (46, 80)]),
+        ("30G dG", [(26, 29), (25, 29), (1, 29)]),
+        ("30G dG u G C-r", [(20, 29), (18, 29), (1, 29)]),
+        ("30G ggdG", [(1, 1); 3]),
+        ("30G ggdG u G C-r", [(1, 1); 3]),
+        ("30G :%d\r", [(1, 1); 3]),
+        ("yy 30G GVggp", [(1, 1); 3]),
+        ("30G 2GdG", [(1, 1); 3]),
+        ("30G 2GdG u G C-r", [(1, 1); 3]),
+        ("2GdG yy 79p G u", [(1, 1); 3]),
+    ] {
+        for (height, want) in [10, 12, 35].into_iter().zip(expected) {
+            for reveal in ["insert", "cursor"] {
+                let mut app = app_sized(&text, W, height + 5);
+                app.config.layout.reveal = reveal.into();
+                draw(&mut app);
+                for step in keys.split(' ') {
+                    page_step(&mut app, height, step);
+                    draw(&mut app);
+                    let (top, row) = rows(&app);
+                    assert!(top <= app.buffer.last_line() && (top..top + window(&app).0).contains(&row),
+                        "{keys:?} after {step:?}, {height}, {reveal}: {top}, {row}");
+                }
+                assert_eq!((app.scroll_hint() + 1, app.buffer.cursor.line + 1), want,
+                    "{keys:?}, {height}, {reveal}");
+            }
+        }
+    }
+}
+
+#[test]
+fn shrinking_folded_buffer_updates_both_panes() {
+    let text = format!("# One\nbody\n# Two\n{}", "line\n".repeat(77));
+    for reveal in ["insert", "cursor"] {
+        let mut app = app_sized(&text, W, H);
+        app.config.layout.reveal = reveal.into();
+        feed(&mut app, "za30G");
+        draw(&mut app);
+        assert!(!app.folds().is_empty());
+        let other = app.focus_pane;
+        app.split_pane(true);
+        draw(&mut app);
+        assert!(app.layout.pane(other).unwrap().scroll.get() > 0);
+        feed(&mut app, ":%d\r");
+        draw(&mut app);
+        assert_eq!(rows(&app), (0, 0));
+        assert_eq!(app.layout.pane(other).unwrap().scroll.get(), 0);
+    }
+}
