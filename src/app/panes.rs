@@ -100,6 +100,10 @@ impl App {
         self.next_pane_id += 1;
         if self.layout.split(self.focus_pane, vertical, Pane { id, doc, scroll, weight: crate::render::pane::EVEN, cursor }) {
             self.copy_folds(self.focus_pane, id);
+            let anchor = self.scroll_anchors.borrow().get(&self.focus_pane).cloned();
+            if let Some(anchor) = anchor {
+                self.scroll_anchors.borrow_mut().insert(id, anchor);
+            }
             if let Some(top) = self.reading_top(self.focus_pane) {
                 self.reading.insert(id, top);
             }

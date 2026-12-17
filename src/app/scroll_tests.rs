@@ -1160,11 +1160,21 @@ fn placement_batch_matches_frames() {
         let commands = ["j", "k", "w", "G", "gg", "20G", "Gdd", "GkJ", "G:d\r", "u",
             "H", "M", "L", "zt", "zz", "zb", "15j", "jjjjkk", "/line\r", "nnn",
             "3H", "2L", "dH", "yL", "Vjd", "5", "2", "$"];
-        for i in 0..50 {
+        for i in 0..52 {
             let mut events = Vec::new();
             if i == 0 {
                 events.extend(keys("j"));
                 events.push(CtEvent::Resize(W, 25));
+            } else if i == 50 {
+                events.extend(keys("gg3"));
+                events.push(CtEvent::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL)));
+                events.push(CtEvent::Resize(W, 17));
+                events.extend(keys(":sp\r:only\r"));
+            } else if i == 51 {
+                events.extend(keys("36Gzt4l"));
+                for c in ['e', 'y'] {
+                    events.push(CtEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)));
+                }
             } else {
                 for _ in 0..6 {
                     match random() % 10 {
@@ -1203,9 +1213,9 @@ fn page_step(app: &mut App, height: u16, step: &str) {
         let c = c.chars().next().unwrap();
         app.absorb(CtEvent::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)));
         app.sync_after_input();
-    } else if let Some(n) = step.strip_prefix("resize:+") {
+    } else if let Some(n) = step.strip_prefix("resize:") {
         let w = app.term_size.0;
-        app.absorb(CtEvent::Resize(w, height + 5 + n.parse::<u16>().unwrap()));
+        app.absorb(CtEvent::Resize(w, (height + 5).checked_add_signed(n.parse().unwrap()).unwrap()));
         app.sync_after_input();
     } else {
         feed(app, step);
@@ -1653,5 +1663,82 @@ fn shrinking_folded_buffer_updates_both_panes() {
         draw(&mut app);
         assert_eq!(rows(&app), (0, 0));
         assert_eq!(app.layout.pane(other).unwrap().scroll.get(), 0);
+    }
+}
+
+/// Neovim 0.11.5, 80 columns, scrolloff=3, 10/12/35 text rows.
+/// Check the screen row too, to distinguish a clipped wrap from a whole one.
+#[test]
+fn line_scroll_and_placement_as_neovim() {
+    let plain = fifty();
+    let eight = plain.replace("line 8\n", &("x".repeat(300) + "\n"));
+    let last = plain.replace("line 50", &"x".repeat(300));
+    let tall = plain.replace("line 8", &"x".repeat(3000));
+    let tail = plain.replace("line 50", &"x".repeat(3000));
+    let sixteen = plain.replace("line 16", &"x".repeat(390));
+    let mix = plain.replace("line 12", &"x".repeat(300)).replace("line 20 hit", &"x".repeat(390))
+        .replace("line 30", &"x".repeat(200)).replace("line 46", &"x".repeat(300));
+    let mut differences = vec![];
+    for (text, keys, expected) in [
+        (&plain, "G C-e", [(42,50,9,1), (40,50,11,1), (17,50,34,1)]),
+        (&last, "G C-e", [(45,50,6,1), (43,50,8,1), (20,50,31,1)]),
+        (&last, "G 40 C-e", [(50,50,1,1); 3]),
+        (&eight, "4l 5 C-e", [(6,9,7,5); 3]),
+        (&eight, "4l 8 C-e C-y", [(8,11,7,5), (8,12,8,5), (8,12,8,5)]),
+        (&mix, "G 8 C-e", [(50,50,1,1), (50,50,1,1), (29,50,27,1)]),
+        (&plain, "3 C-d resize:+2", [(3,7,5,1), (3,7,5,1), (4,7,4,1)]),
+        (&eight, "3 C-d resize:+2", [(3,7,5,1), (3,7,5,1), (4,7,4,1)]),
+        (&plain, "3 C-d resize:-2", [(4,7,4,1); 3]),
+        (&eight, "3 C-d resize:-2", [(5,7,3,1), (4,7,4,1), (4,7,4,1)]),
+        (&sixteen, "20G", [(17,20,4,1), (16,20,9,1), (1,20,24,1)]),
+        (&mix, "20G", [(18,20,3,1), (16,20,5,1), (1,20,23,1)]),
+        (&tall, "4l 5 C-e", [(6,6,1,5); 3]),
+        (&tall, "4l 8 C-e", [(9,12,4,5); 3]),
+        (&tall, "4l 8 C-e C-y", [(8,8,1,5); 3]),
+        (&tall, "8G C-e", [(9,12,4,1); 3]),
+        (&tall, "9G zt", [(9,9,1,1); 3]),
+        (&tail, "G C-e", [(50,50,1,1); 3]),
+        (&tail, "G 40 C-e", [(50,50,1,1); 3]),
+        (&tail, "G 4l C-y", [(49,49,1,5); 3]),
+        (&eight, "9G zt", [(8,9,5,1); 3]),
+    ] {
+        for reveal in ["insert", "cursor"] {
+            for (height, want) in [10, 12, 35].into_iter().zip(expected) {
+                let got = page_run(text, 84, height, keys, |app| {
+                    app.config.layout.measure = 80;
+                    app.config.layout.reveal = reveal.into();
+                });
+                if got != want {
+                    differences.push(format!("{keys} {height} {reveal}: {got:?} expected {want:?}"));
+                }
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+fn split_and_only_after_half_page_as_neovim() {
+    // Without pane padding the two editors give the new split the same height.
+    for reveal in ["insert", "cursor"] {
+        for (height, plain, wrapped) in [(10, (5,3), (7,4)), (12, (5,3), (6,4)), (35, (4,1), (4,1))] {
+            for (text, (split, only)) in [(fifty(), plain), (fifty().replace("line 8", &"x".repeat(300)), wrapped)] {
+                let mut app = app_sized(&text, 84, height + 1);
+                app.config.layout.padding_top = 0;
+                app.config.layout.padding_bottom = 0;
+                app.config.layout.measure = 80;
+                app.config.layout.reveal = reveal.into();
+                draw(&mut app);
+                for step in ["3", "C-d", ":sp\r"] {
+                    page_step(&mut app, height, step);
+                    draw(&mut app);
+                }
+                assert_eq!(window(&app).0, usize::from(height / 2));
+                assert_eq!(rows(&app), (split - 1, 6), "split {height} {reveal}");
+                feed(&mut app, ":only\r");
+                draw(&mut app);
+                assert_eq!(rows(&app), (only - 1, 6), "only {height} {reveal}");
+            }
+        }
     }
 }
