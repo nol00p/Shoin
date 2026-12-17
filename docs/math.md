@@ -1,7 +1,7 @@
 # Math
 
 <p align="center">
-  <img src="media/math.gif" alt="A note with display math laid out over several rows: a sum with its limits, a matrix beside cases, and the quadratic formula under a slanted root. The cursor moves into a block and its TeX appears; a row added to the matrix shows in the layout once the cursor leaves; inline math shows its TeX on the cursor's line and eˣ and xᵦ off it" width="800">
+  <img src="media/math.gif" alt="A note with display math laid out over several rows: a sum with its limits, a matrix beside cases, and the quadratic formula under a slanted root. The cursor moves down the drawn sum and i shows its TeX; a row added to the matrix shows in the layout on Esc; inline math shows eˣ and xᵦ until Insert mode shows their TeX" width="800">
 </p>
 
 Shoin draws LaTeX math as you write it. Inline math between single dollar

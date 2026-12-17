@@ -71,7 +71,7 @@ Text after a `|` is the picture's alt text: `![[barn.png|A red barn]]` is
 captioned `A red barn · 640×480` instead of with the file's name.
 
 <p align="center">
-  <img src="media/images.gif" alt="A note with a bar chart drawn in it. Moving the cursor onto the embed line shows the raw ![[words.png]] link in place of the picture; scrolling brings a second picture into view; a line typed above the chart pushes it down a row and it stays drawn" width="800">
+  <img src="media/images.gif" alt="A note with a bar chart drawn in it. The picture stays drawn under the cursor and i shows the raw ![[words.png]] link in its place; going to the end brings a second picture into view; a line typed above the chart pushes it down a row and it stays drawn" width="800">
 </p>
 
 `shoin -p` draws pictures too, when it prints a note into such a terminal.

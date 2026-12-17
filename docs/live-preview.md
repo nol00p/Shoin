@@ -1,7 +1,7 @@
 # Live preview
 
 <p align="center">
-  <img src="media/formatting.gif" alt="The cursor's line showing raw Markdown while the lines around it are rendered, and a table lining itself up on Esc" width="800">
+  <img src="media/formatting.gif" alt="The cursor moving over rendered lines in Normal mode, the Markdown showing in Insert mode and in a Visual selection, and a table lining itself up on Esc" width="800">
 </p>
 
 Every line shows the finished text, with the markers hidden and the styling
