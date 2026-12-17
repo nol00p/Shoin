@@ -324,6 +324,12 @@ pub(crate) fn resize_view(app: &App, pane: &crate::render::pane::Pane, rect: Rec
     let mut cache = doc.cache.borrow_mut();
     let PaneView { cursor, shown_row: row, .. } = sync_pane(app, pane, rect, &lay, &mut cache, None);
     let mut previous = anchored_top(app, &cache, pane);
+    // Page keys and z commands also mark their top explicit. Only a
+    // view borrowing space below EOF needs the EOF resize rules.
+    let end = (cache.line_rows(doc.buffer.last_line()).1 + 1).max(row + 1);
+    if fraction.is_some_and(|(_, old)| previous.row + old <= end) {
+        previous.eof = None;
+    }
     if let Some(landing) = &mut previous.eof {
         landing.explicit = false;
         landing.height = lay.height;
@@ -333,7 +339,6 @@ pub(crate) fn resize_view(app: &App, pane: &crate::render::pane::Pane, rect: Rec
         // Neovim's scroll_to_fraction measures from the middle of the row.
         let height = usize::from(lay.height).max(1);
         let offset = ((2 * screen_row + 1) * height - 1) / (2 * old);
-        let end = (cache.line_rows(doc.buffer.last_line()).1 + 1).max(row + 1);
         let start = row.saturating_sub(offset).min(end.saturating_sub(height));
         if start > 0 {
             let placement = Placement { cache: &cache, height, end: cache.total_rows(), pad: 0 };
@@ -1652,8 +1657,14 @@ pub fn visible_line_range(app: &App, area: Rect) -> Option<(usize, usize)> {
     Some((first, last))
 }
 
-/// `Ctrl-e` / `Ctrl-y` and the wheel: the focused pane's top row moved by
-/// `delta` rows, and the cursor to go with it. The cursor stays where it is
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScrollUnit {
+    Row,
+    Line,
+}
+
+/// Move the focused pane by lines for Ctrl-e/y or rows for the wheel.
+/// The cursor stays where it is
 /// unless the new view would leave it outside `scroll_off`, and then it moves
 /// just far enough, onto the nearest row of text — vim's rule, which is what
 /// lets the page move under a cursor that is not meant to.
@@ -1663,7 +1674,7 @@ pub fn visible_line_range(app: &App, area: Rect) -> Option<(usize, usize)> {
 /// display block's source instead of its layout), so the new top comes
 /// with where it is in the text, for [`settled_view`] to find it again in
 /// the rows the next frame draws.
-pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(ScrollTop, Cursor, Option<ReadingTop>, ViewTop)> {
+pub fn scrolled_view(app: &App, area: Rect, delta: isize, unit: ScrollUnit) -> Option<(ScrollTop, Cursor, Option<ReadingTop>, ViewTop)> {
     let cfg = &app.config;
     let rect = focused_rect(app, area)?;
     let lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
@@ -1683,9 +1694,23 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(ScrollTop, 
     if delta > 0 && (top >= window.last_top || last_reachable(app, &cache, app.buffer.last_line()) < window.height) {
         return None;
     }
-    let new_top = (top as isize + delta).clamp(0, window.last_top as isize) as usize;
+    let new_top = match unit {
+        ScrollUnit::Row => top.saturating_add_signed(delta),
+        ScrollUnit::Line => {
+            let lines = window.units(app, &cache);
+            if delta > 0 {
+                let last = lines.of(window.last_top).start;
+                if top >= last {
+                    return None;
+                }
+                lines.advance(top, delta as usize).min(last)
+            } else {
+                lines.retreat(lines.of(top).start, delta.unsigned_abs())
+            }
+        }
+    }.min(window.last_top);
     let mut at = view_top(app, &cache, new_top)?;
-    let (cursor, kept) = carried_cursor(app, &cache, &window, new_top, cursor_row)?;
+    let (cursor, kept) = carried_cursor(app, &cache, &window, new_top, cursor_row, unit)?;
     if delta > 0 && cursor.line > app.buffer.cursor.line
         && cache.is_concealed(cursor.line)
         && cache.embed(cursor.line).is_some_and(|embed| embed.len() > window.height)
@@ -1699,7 +1724,7 @@ pub fn scrolled_view(app: &App, area: Rect, delta: isize) -> Option<(ScrollTop, 
 /// top found again by its place in the text, and the cursor carried inside
 /// it once more if the lines it moved between are drawn another way now.
 /// `None` when the top's place is gone (no text).
-pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(ScrollTop, Cursor, Option<ReadingTop>)> {
+pub fn settled_view(app: &App, area: Rect, at: &ViewTop, unit: ScrollUnit) -> Option<(ScrollTop, Cursor, Option<ReadingTop>)> {
     let cfg = &app.config;
     let rect = focused_rect(app, area)?;
     let lay = Layout::compute(&cfg.layout, rect.width, rect.height, 0);
@@ -1715,7 +1740,7 @@ pub fn settled_view(app: &App, area: Rect, at: &ViewTop) -> Option<(ScrollTop, C
     let top = view_top_row(&cache, at).min(window.last_top);
     let cursor = app.buffer.cursor;
     let cursor_row = shown_cursor_row(app, &cache, cursor);
-    let (carried, kept) = carried_cursor(app, &cache, &window, top, cursor_row)?;
+    let (carried, kept) = carried_cursor(app, &cache, &window, top, cursor_row, unit)?;
     if let Some((previous_top, line)) = at.entering_embed {
         let source_top = cursor_row.saturating_sub(window.pad);
         // Revealing the embed can leave its cursor above the requested
@@ -1883,38 +1908,78 @@ struct Placement<'a> {
 }
 
 impl Placement<'_> {
-    fn span(&self, row: usize) -> Range<usize> {
+    fn whole_line(&self, row: usize) -> Range<usize> {
         if let Some(r) = self.cache.row(row).filter(|r| !r.is_spacer() && r.embedded().is_none()) {
             let (first, last) = self.cache.line_rows(r.line());
-            if last - first < self.height {
-                return first..last + 1;
-            }
+            return first..last + 1;
         }
         row..row + 1
     }
 
-    /// scroll_cursor_halfway balances whole lines by their screen heights.
-    /// On a tie only scroll_cursor_bot takes the row above first.
+    fn span(&self, row: usize) -> Range<usize> {
+        let line = self.whole_line(row);
+        if line.len() > self.height { row..row + 1 } else { line }
+    }
+
+    /// scroll_cursor_halfway takes one whole line on each side per
+    /// round. Only scroll_cursor_bot starts the pair above the cursor.
     fn halfway(&self, cursor: Range<usize>, prefer_above: bool) -> usize {
+        self.halfway_lines(cursor, prefer_above, false)
+    }
+
+    fn halfway_lines(&self, cursor: Range<usize>, prefer_above: bool, count_empty: bool) -> usize {
         let (mut top, mut bottom) = (cursor.start, cursor.end);
         while top > 0 && bottom - top < self.height {
-            let above = cursor.start - top;
-            let below = bottom - cursor.end;
-            if bottom == self.end || above < below || (prefer_above && above == below) {
-                let next = self.span(top - 1).start;
-                if bottom - next > self.height {
-                    break;
+            for above in [prefer_above, !prefer_above] {
+                if above {
+                    let next = self.whole_line(top - 1).start;
+                    if bottom - next > self.height {
+                        return top;
+                    }
+                    top = next;
+                } else if bottom < self.end {
+                    bottom = self.whole_line(bottom).end;
+                } else if count_empty {
+                    // zz counts a blank row below EOF on each round.
+                    bottom += 1;
                 }
-                top = next;
-            } else {
-                bottom = self.span(bottom).end;
+            }
+        }
+        top
+    }
+
+    /// scroll_cursor_top walks whole lines above the cursor. For each
+    /// that fits within scrolloff, budget a line below as well. A wrap
+    /// can exhaust the pane before both sides fit.
+    fn context_top(&self, cursor: Range<usize>) -> usize {
+        let (mut top, mut bottom) = (cursor.start, cursor.end);
+        while top > 0 && cursor.start - top < self.pad {
+            top = self.whole_line(top - 1).start;
+            if cursor.start - top <= self.pad && bottom < self.end {
+                // Neovim excludes the final logical line, even if it wraps.
+                let next = self.whole_line(bottom).end;
+                if next < self.end {
+                    bottom = next;
+                }
+            }
+            if bottom - top > self.height {
+                return self.halfway(cursor, false);
             }
         }
         top
     }
 
     fn place(&self, old: usize, row: usize) -> usize {
-        let cursor = self.span(row);
+        let line = self.whole_line(row);
+        // Within a line taller than the pane Neovim adjusts skipcol
+        // in screen rows. Neither margin can extend past that line.
+        if line.len() > self.height {
+            let pad = self.pad.min((self.height - 1) / 2);
+            let lower = (row + 1 + pad).saturating_sub(self.height);
+            return old.clamp(lower, row.saturating_sub(pad))
+                .clamp(line.start, line.end - self.height);
+        }
+        let cursor = line;
         let upper = cursor.start.saturating_sub(self.pad);
         let lower = (cursor.end + self.pad).min(self.end).saturating_sub(self.height);
         if old <= upper && old >= lower {
@@ -1924,9 +1989,31 @@ impl Placement<'_> {
         // A new top must start a whole line. Round the two limits
         // inward so a wrap cannot push us across the opposite margin.
         let first = if lower == 0 { 0 } else { self.span(lower - 1).end };
-        let last = self.span(upper).start;
+        // Refilling at EOF can show the tail of an oversized line.
+        let last = if cursor.end + self.pad >= self.end {
+            self.span(upper).start
+        } else {
+            self.whole_line(upper).start
+        };
         if first <= last {
-            return self.move_top(old, cursor).clamp(first, last);
+            // Paired context can overflow even when the row margins
+            // fit. Keep the halfway result on subsequent redraws too.
+            let top = self.move_top(old, cursor.clone());
+            if old > upper || (top > upper && cursor.end + self.pad < self.end) {
+                let context = self.context_top(cursor.clone());
+                if context > upper {
+                    return context;
+                }
+            }
+            // A whole line can leave unused rows at the bottom. Keep
+            // scroll_cursor_bot's halfway landing across redraws.
+            if old < lower && (top < first || old + self.height >= cursor.end) {
+                let alternate = self.halfway(cursor, true);
+                if alternate < first && (top == alternate || old == alternate) {
+                    return alternate;
+                }
+            }
+            return top.clamp(first, last);
         }
 
         // No whole-line top can satisfy both margins. Keep a direct
@@ -1943,47 +2030,87 @@ impl Placement<'_> {
         center
     }
 
+    /// update_topline compares line numbers plus scrolloff. Walk only
+    /// as far as the threshold, regardless of the jump distance.
+    fn distant_up(&self, old: usize, cursor: usize) -> bool {
+        let threshold = (self.height / 2).saturating_sub(1).max(2);
+        // An edit can leave the old top past EOF. There are no
+        // surviving line boundaries to traverse in the deleted text.
+        if old >= self.end {
+            return old + self.pad >= cursor + threshold;
+        }
+        let lines = self.lines();
+        if self.pad >= threshold {
+            old >= cursor || lines.advance(old, self.pad - threshold) >= cursor
+        } else {
+            lines.advance(cursor, threshold - self.pad) <= old
+        }
+    }
+
+    fn lines(&self) -> Units<'_> {
+        Units { cache: self.cache, height: self.height, end: self.end, whole: true }
+    }
+
     fn move_top(&self, old: usize, cursor: Range<usize>) -> usize {
-        let missing = (old + self.pad).saturating_sub(cursor.start);
-        if missing > 0 && old > 0 {
-            let threshold = (self.height / 2).saturating_sub(1).max(2);
-            let top = self.span(cursor.start.saturating_sub(self.pad)).start;
-            if missing >= threshold || cursor.end - top + self.pad > self.height {
-                return self.halfway(cursor, false);
-            }
-            return top;
+        if old + self.pad > cursor.start && old > 0 {
+            return if self.distant_up(old, cursor.start) {
+                self.halfway(cursor, false)
+            } else {
+                self.context_top(cursor)
+            };
         }
 
+        self.scroll_bottom(old, cursor)
+    }
+
+    fn scroll_bottom(&self, old: usize, cursor: Range<usize>) -> usize {
         let bottom = old + self.height;
-        if bottom >= self.end || cursor.end + self.pad <= bottom {
+        if bottom >= self.end {
+            return old;
+        }
+        // Rows occupied by a partial line are empty for scrolloff.
+        // They still offset the distance to scroll (target - bottom).
+        let botline = self.whole_line(bottom).start;
+        if cursor.end + self.pad <= botline {
             return old;
         }
         // update_topline goes straight to halfway for distant jumps.
         // Closer ones go through scroll_cursor_bot, which walks out from
         // the cursor in pairs until it covers both the gap to the first
         // incomplete line and the requested context below.
-        let botline = self.span(bottom).start;
+        // This threshold counts lines, even though the fit below counts
+        // screen rows. Only walk the gap when the row estimate exceeds it.
         if cursor.start + self.pad > botline + self.height {
-            return self.halfway(cursor, false);
+            let lines = self.lines();
+            let distant = if self.pad > self.height {
+                cursor.start >= botline || lines.advance(cursor.start, self.pad - self.height) > botline
+            } else {
+                lines.advance(botline, self.height - self.pad) < cursor.start
+            };
+            if distant {
+                return self.halfway(cursor, false);
+            }
         }
         let (mut above, mut below) = (cursor.start, cursor.end);
         let mut target = below;
         while above > 0 && (above > botline || below < (cursor.end + self.pad).min(self.end)) {
-            above = self.span(above - 1).start;
+            above = self.whole_line(above - 1).start;
             if below < self.end {
-                below = self.span(below).end;
-                if target < cursor.end + self.pad {
-                    target = below;
-                }
+                below = self.whole_line(below).end;
             }
             if below - above > self.height {
-                return self.halfway(cursor, true);
+                // An overflowing pair doesn't contribute to the scroll
+                // distance. Keep the packed view if nothing must move.
+                return if target <= bottom { old } else { self.halfway(cursor, true) };
+            }
+            if target < cursor.end + self.pad {
+                target = below;
             }
         }
         let mut top = old;
         let mut lines = 0;
         while top + self.height < target {
-            top = self.span(top).end;
+            top = self.whole_line(top).end;
             lines += 1;
         }
         if lines >= self.height && lines > 1 {
@@ -2002,7 +2129,10 @@ fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, doc: &crate::app::Buff
         return ScrollTop { row: top, eof: None };
     }
     let context = scroll_context(doc, cache, lay, line);
-    if previous.eof == Some(context) && top <= previous.row && previous.row <= row {
+    // Explicit placement may leave less than scrolloff below a fully
+    // visible line. Within an oversized line keep tracking the cursor row.
+    if previous.eof == Some(context) && previous.row <= row
+        && (top <= previous.row || cache.line_rows(line).1 < previous.row + usize::from(lay.height)) {
         return previous;
     }
 
@@ -2013,13 +2143,15 @@ fn pane_top(app: &App, cache: &RenderCache, lay: &Layout, doc: &crate::app::Buff
     let placement = Placement { cache, height, end, pad: usize::from(app.config.editor.scroll_off) };
     let borrowed = previous.eof.is_some_and(|e| e.doc == doc.id) && previous.row > full;
     let top = if borrowed {
-        // Leave an explicitly scrolled EOF view in display rows, including
-        // the partial lines reachable by the wheel.
-        let threshold = (height / 2).saturating_sub(1).max(2);
-        if (previous.row + pad).saturating_sub(row) >= threshold {
+        // Preserve the wheel's partial top until the cursor needs
+        // more context. Then align a new top to the start of its line.
+        let refill = Placement { pad, ..placement };
+        if refill.distant_up(previous.row, row) {
             row.saturating_sub((height - 1) / 2).min(full)
+        } else if top < previous.row {
+            placement.span(top).start
         } else {
-            top.min(previous.row)
+            previous.row
         }
     } else {
         // A shorter buffer alone does not move the view. Scroll only
@@ -2066,6 +2198,10 @@ struct Window {
 }
 
 impl Window {
+    fn units<'a>(&self, app: &App, cache: &'a RenderCache) -> Units<'a> {
+        Units { cache, height: self.height, end: last_reachable(app, cache, app.buffer.last_line()) + 1, whole: true }
+    }
+
     fn scroll(&self, row: usize, cursor: Cursor) -> ScrollTop {
         let eof = Some(EofScroll {
             line: cursor.line, ..self.context
@@ -2091,10 +2227,21 @@ impl Window {
 /// Normal mode, a cursor carried onto a drawn block's row stays on that
 /// row, as `j` and `k` leave it, and one left where it was keeps its own.
 fn carried_cursor(
-    app: &App, cache: &RenderCache, window: &Window, top: usize, cursor_row: usize,
+    app: &App, cache: &RenderCache, window: &Window, top: usize, cursor_row: usize, unit: ScrollUnit,
 ) -> Option<(Cursor, Option<ReadingTop>)> {
     let cursor = app.buffer.cursor;
     let Window { height, pad, total, .. } = *window;
+    if unit == ScrollUnit::Line {
+        // Correct whole lines before resolving the goal column. The bottom
+        // margin disappears when the final line fits (cursor_correct).
+        let lines = window.units(app, cache);
+        let current = lines.of(cursor_row).start;
+        let target = lines.cursor_correct(top, current, usize::from(app.config.editor.scroll_off));
+        if target == current && (top..top + height).contains(&cursor_row) {
+            return Some((cursor, app.reading_top(app.focus_pane)));
+        }
+        return cursor_on_row(app, cache, target, top + height - 1);
+    }
     let lo = if top == 0 { 0 } else { (top + pad).min(window.last_top) };
     let hi = (top + height - 1).saturating_sub(pad).min(total - 1).max(lo);
     let down = cursor_row < lo;
@@ -2600,6 +2747,9 @@ struct Units<'a> {
     height: usize,
     /// One past the last row of text.
     end: usize,
+    /// Page motions traverse oversized lines by row. Ctrl-e/y skip
+    /// the entire line even when only its first rows fit.
+    whole: bool,
 }
 
 impl Units<'_> {
@@ -2608,7 +2758,8 @@ impl Units<'_> {
         while row > 0 && self.cache.row(row).is_some_and(|r| r.is_spacer()) {
             row -= 1;
         }
-        let span = Placement { cache: self.cache, height: self.height, end: self.end, pad: 0 }.span(row);
+        let placement = Placement { cache: self.cache, height: self.height, end: self.end, pad: 0 };
+        let span = if self.whole { placement.whole_line(row) } else { placement.span(row) };
         let mut end = span.end;
         while end < self.end && self.cache.row(end).is_some_and(|r| r.is_spacer()) {
             end += 1;
@@ -2880,7 +3031,7 @@ pub(crate) fn page_motion(app: &App, area: Rect, motion: PageMotion, operator: b
     let row = shown_cursor_row(app, &cache, cursor);
     let top = pane_top(app, &cache, &lay, app, cursor.line, row, anchored_top(app, &cache, pane)).row;
     let end = cache.line_rows(app.buffer.last_line()).1 + 1;
-    let units = Units { cache: &cache, height, end };
+    let units = Units { cache: &cache, height, end, whole: false };
 
     // The view's new top, the row the cursor goes to (with the row it
     // left when it moved by screen rows), and whether to correct it.
@@ -3144,6 +3295,41 @@ pub fn cursor_line_at(app: &App, area: Rect, to: crate::input::action::ScrollTo)
     } else {
         cache.line_rows(app.buffer.cursor.line)
     };
+    if last - first < height {
+        let end = last_reachable(app, &cache, app.buffer.last_line()) + 1;
+        let placement = Placement { cache: &cache, height, end, pad: usize::from(cfg.editor.scroll_off) };
+        let cursor = first..last + 1;
+        let top = match to {
+            ScrollTo::Top => placement.context_top(cursor),
+            ScrollTo::Middle => {
+                let top = placement.halfway_lines(cursor.clone(), false, true);
+                // A changed center in a full pane still needs upper
+                // context. Keep an existing center or space below EOF.
+                let old = app.layout.pane(app.focus_pane)?.scroll.top.get().row;
+                if top + height <= end && top + pad > first && top != old {
+                    placement.context_top(cursor)
+                } else {
+                    top
+                }
+            }
+            ScrollTo::Bottom => {
+                // Pack whole lines above the cursor, then scroll just
+                // enough whole lines to provide context below it.
+                let start = cursor.end.saturating_sub(height);
+                let old = if start == 0 { 0 } else { placement.whole_line(start - 1).end };
+                let top = placement.scroll_bottom(old, cursor.clone());
+                // Recheck upper context if the new bottom placement
+                // forced a halfway landing in a crowded pane.
+                if top != old && top + pad > first {
+                    let context = placement.context_top(cursor);
+                    if context + pad > first { context } else { top }
+                } else {
+                    top
+                }
+            }
+        };
+        return Some(Window::of(app, &cache, &lay).scroll(top, app.buffer.cursor));
+    }
     let top = match to {
         ScrollTo::Top => first.saturating_sub(pad),
         ScrollTo::Middle => ((first + last) / 2).saturating_sub(height.saturating_sub(1) / 2),
@@ -4261,7 +4447,9 @@ mod tests {
                 for pad in (0..=25).chain([999]) {
                     let p = Placement { cache: &cache, height, end, pad };
                     let row = pick(end);
-                    for old in [0, pick(end), end - 1] {
+                    let context = p.context_top(p.span(row));
+                    assert!((context..context + height).contains(&row));
+                    for old in [0, pick(end), end - 1, context] {
                         let top = p.place(old, row);
                         assert_eq!(p.place(top, row), top, "{doc} {height} {pad} {row} {old}");
                         assert!((top..top + height).contains(&row));

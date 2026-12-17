@@ -1671,13 +1671,17 @@ impl App {
     /// what moves; elsewhere the page moves and the cursor only follows when
     /// it would leave the screen (`frame::scrolled_view`).
     fn scroll_view(&mut self, delta: isize) {
+        self.scroll_by(delta, frame::ScrollUnit::Row);
+    }
+
+    fn scroll_by(&mut self, delta: isize, unit: frame::ScrollUnit) {
         if self.view || self.config.layout.typewriter {
             let m = if delta > 0 { Motion::Down } else { Motion::Up };
             self.move_by(m, delta.unsigned_abs());
             return;
         }
         let area = Rect { x: 0, y: 0, width: self.term_size.0, height: self.term_size.1 };
-        let Some((mut top, cursor, kept, at)) = frame::scrolled_view(self, area, delta) else { return };
+        let Some((mut top, cursor, kept, at)) = frame::scrolled_view(self, area, delta, unit) else { return };
         self.set_scroll_cursor(cursor, kept);
         // The cursor's move can draw the lines it left and reached another
         // way: a line's markers shown, a display block's source in place of
@@ -1701,7 +1705,7 @@ impl App {
         let mut settled = false;
         for _ in 0..4 {
             self.active = self.active_set(self.anchor);
-            let Some((t, c, kept)) = frame::settled_view(self, area, &at) else {
+            let Some((t, c, kept)) = frame::settled_view(self, area, &at, unit) else {
                 settled = true;
                 break;
             };
@@ -1840,7 +1844,7 @@ impl App {
             }
             Action::ScrollView { down } => {
                 let rows = count as isize;
-                self.scroll_view(if down { rows } else { -rows });
+                self.scroll_by(if down { rows } else { -rows }, frame::ScrollUnit::Line);
             }
             Action::DeleteChar => self.delete_chars_under(count),
             Action::DeleteCharBack => self.delete_chars_before(count),
