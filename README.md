@@ -69,36 +69,35 @@ highlighted in seventeen languages.
 
 ## See it work
 
-**Formatting** — the finished page with the cursor's line raw, `gb`, `gi` and
-`g2` in place, and a table that lines itself up on `Esc`.
+**Formatting** — the finished page, drawn under the cursor too; its Markdown
+in Insert and Visual modes, `gb`, `gi` and `g2` in place, and a table that
+lines itself up on `Esc`.
 
 <p align="center">
-  <img src="docs/media/formatting.gif" alt="A note with headings, bold, italic, a quote, tasks, a table and code; the cursor's line shows its Markdown, and a new table row lines the columns up on Esc" width="800">
+  <img src="docs/media/formatting.gif" alt="A note with headings, bold, italic, a quote, tasks, a table and code; the cursor moves over the drawn lines, Insert mode and a Visual selection show their Markdown, and a new table row lines the columns up on Esc" width="800">
 </p>
 
 **Math** — inline `$…$` drawn in Unicode and `$$` blocks laid out over
-several rows; the cursor on a block shows its TeX, and an edit shows in the
-layout as soon as the cursor leaves.
+several rows; the cursor moves over a block row by row, `i` shows its TeX, and
+an edit shows in the layout on `Esc`.
 
 <p align="center">
-  <img src="docs/media/math.gif" alt="A note with a sum and its limits, a matrix beside cases and the quadratic formula laid out over several rows; the cursor shows a block's TeX, a row added to the matrix appears in its layout, and inline math shows eˣ and xᵦ off the cursor's line" width="800">
+  <img src="docs/media/math.gif" alt="A note with a sum and its limits, a matrix beside cases and the quadratic formula laid out over several rows; the cursor moves over the drawn sum, Insert mode shows its TeX, a row added to the matrix appears in its layout on Esc, and inline math shows eˣ and xᵦ until Insert mode shows their TeX" width="800">
 </p>
 
-**Mermaid** — a flowchart and a sequence diagram drawn off the cursor; the
-cursor in a fence shows its source, and an edit shows in the diagram as soon
-as the cursor leaves.
+**Mermaid** — a flowchart and a sequence diagram, drawn under the cursor too;
+`i` shows a fence's source, and an edit shows in the diagram on `Esc`.
 
 <p align="center">
-  <img src="docs/media/mermaid.gif" alt="A note with a flowchart and a sequence diagram drawn as text; the cursor entering a fence shows its Mermaid source, and a message added to the sequence diagram appears in it once the cursor leaves" width="800">
+  <img src="docs/media/mermaid.gif" alt="A note with a flowchart and a sequence diagram drawn as text; the cursor moves over the flowchart, Insert mode shows its Mermaid source, and a message added to the sequence diagram appears in it on Esc" width="800">
 </p>
 
 **Mermaid as pictures** — a state diagram and an ER diagram drawn as PNGs
-with `mermaid_graphics = true`; the cursor in a fence shows its source, and a
-new field shows in the picture once the cursor leaves. Needs kitty, Ghostty,
-WezTerm or iTerm2.
+with `mermaid_graphics = true`; `i` shows a fence's source, and a new field
+shows in the picture on `Esc`. Needs kitty, Ghostty, WezTerm or iTerm2.
 
 <p align="center">
-  <img src="docs/media/mermaid-pictures.gif" alt="A note with a state diagram and an ER diagram drawn as pictures; the cursor entering a fence shows its Mermaid source, and a field added to the ER diagram appears in the picture once the cursor leaves" width="800">
+  <img src="docs/media/mermaid-pictures.gif" alt="A note with a state diagram and an ER diagram drawn as pictures; the cursor moves over the state diagram, Insert mode shows its Mermaid source, and a field added to the ER diagram appears in the picture on Esc" width="800">
 </p>
 
 **Editing prose with Vim's grammar** — `ciw` and `.`, moving a paragraph with
@@ -117,11 +116,11 @@ link that didn't resolve yet.
 </p>
 
 **Pictures in the text** — `![[picture.png]]` drawn as real pixels in the
-column, giving way to its raw link on the cursor's line, and moving with the
-text around it. Needs kitty, Ghostty, WezTerm or iTerm2.
+column, under the cursor too, giving way to its link in Insert mode, and
+moving with the text around it. Needs kitty, Ghostty, WezTerm or iTerm2.
 
 <p align="center">
-  <img src="docs/media/images.gif" alt="A note with a picture drawn in it; the picture gives way to its raw link on the cursor's line and moves with the text" width="800">
+  <img src="docs/media/images.gif" alt="A note with a picture drawn in it; the picture stays drawn under the cursor, gives way to its link in Insert mode and moves with the text" width="800">
 </p>
 
 **Reading without editing** — `shoin -p` printing a note into the shell,
