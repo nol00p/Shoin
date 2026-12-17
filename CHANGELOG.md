@@ -80,6 +80,9 @@
 - Scrolling up with the mouse wheel no longer gets stuck below a
   wrapped paragraph, a tall display block, an embed or concealed lines,
   and wheeling down reaches the last line (#212, #222).
+- Undoing every edit in a new, unnamed buffer brings back the start
+  screen with the view on the first line, instead of keeping the old
+  scroll position after the text is gone (#235, #237).
 
 **Performance**
 
@@ -89,6 +92,12 @@
   a quarter faster, with less memory (#210).
 - Search highlights, a selection or focus dimming on a very long line
   draw only its visible rows (#221).
+
+**Docs**
+
+- The GIFs in the README and docs are re-recorded for the drawn cursor
+  line: the cursor moves over drawn text, math and diagrams, and Insert
+  or Visual mode shows the source (#238).
 
 ## 0.2.6
 
