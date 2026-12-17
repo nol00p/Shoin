@@ -1678,8 +1678,26 @@ fn line_scroll_and_placement_as_neovim() {
     let sixteen = plain.replace("line 16", &"x".repeat(390));
     let mix = plain.replace("line 12", &"x".repeat(300)).replace("line 20 hit", &"x".repeat(390))
         .replace("line 30", &"x".repeat(200)).replace("line 46", &"x".repeat(300));
+    let pair = plain.replace("line 18", &"x".repeat(300)).replace("line 19", &"x".repeat(300));
+    let final8 = plain.replace("line 50", &"x".repeat(620));
+    let huge = plain.replace("line 12", &"x".repeat(3000));
     let mut differences = vec![];
     for (text, keys, expected) in [
+        (&pair, "23G zt 19G", [(18,19,5,1); 3]),
+        (&pair, "20G zz", [(19,20,5,1), (18,20,9,1), (6,20,21,1)]),
+        (&pair, "20G zb", [(18,20,9,1), (17,20,10,1), (1,20,26,1)]),
+        (&pair, "17G zb", [(12,17,6,1), (10,17,8,1), (1,17,17,1)]),
+        (&pair, "20G", [(19,20,5,1), (17,20,10,1), (1,20,26,1)]),
+        (&pair, "16G zt 20G", [(18,20,9,1), (17,20,10,1), (13,20,14,1)]),
+        (&pair, "16G zt 2 C-e", [(16,18,3,1), (16,18,3,1), (15,18,4,1)]),
+        (&final8, "49G", [(46,49,4,1), (46,49,4,1), (23,49,27,1)]),
+        (&final8, "49G zb zz", [(48,49,2,1), (47,49,3,1), (36,49,14,1)]),
+        (&final8, "49G zt", [(46,49,4,1); 3]),
+        (&final8, "49G zb", [(48,49,2,1), (46,49,4,1), (23,49,27,1)]),
+        (&final8, "49G zz", [(46,49,4,1), (47,49,3,1), (36,49,14,1)]),
+        (&huge, "20G", [(16,20,5,1), (14,20,7,1), (13,20,8,1)]),
+        (&huge, "13G zz", [(13,13,1,1); 3]),
+        (&huge, "13G zb", [(13,13,1,1); 3]),
         (&plain, "G C-e", [(42,50,9,1), (40,50,11,1), (17,50,34,1)]),
         (&last, "G C-e", [(45,50,6,1), (43,50,8,1), (20,50,31,1)]),
         (&last, "G 40 C-e", [(50,50,1,1); 3]),
