@@ -6,20 +6,32 @@
 use super::{App, FlashKind, Help, KeyCode, KeyEvent, KeyModifiers};
 use crate::help::{Category, Row};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::sync::{Arc, Mutex};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LIMIT: usize = 1000;
+// Reject the whole file on overflow, including during merge. Even if it
+// grows after open, never overwrite a history we read only in part.
+const MAX_FILE: u64 = 4 << 20;
+// Two full lists must fit, including timestamps, delimiters and newlines.
+const MAX_RECORD: usize = 2048;
+const MAX_TEXT: usize = MAX_RECORD - 24;
 
 #[derive(Default)]
-pub(super) struct History {
-    commands: List,
-    searches: List,
+pub(super) struct Prompts {
+    shared: Arc<Mutex<History>>,
     browsing: Option<(String, usize)>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
+struct History {
+    commands: List,
+    searches: List,
+}
+
+#[derive(Default, Clone)]
 struct List(Vec<(u64, String)>);
 
 impl List {
@@ -72,28 +84,53 @@ impl History {
         if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
             return Err(io::Error::other("expected a regular history file"));
         }
-        let data = match fs::read(path) {
-            Ok(data) => data,
+        let file = match fs::File::open(path) {
+            Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(h),
             Err(e) => return Err(e),
         };
+        let mut data = Vec::new();
+        file.take(MAX_FILE + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > MAX_FILE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "history too large"));
+        }
+        // Process newest first so a file full of tiny records cannot
+        // force repeated scans and shifts of a full list.
+        let mut records = Vec::new();
         for bytes in data.split(|b| *b == b'\n') {
+            if bytes.len() >= MAX_RECORD {
+                continue;
+            }
             let Ok(line) = std::str::from_utf8(bytes) else { continue };
             let mut fields = line.split('\t');
-            let Some(time) = fields.next().and_then(|s| s.parse().ok()) else { continue };
-            let list = match fields.next() {
-                Some(":") => &mut h.commands,
-                Some("/") => &mut h.searches,
-                _ => continue,
-            };
-            if let (Some(text), None) = (fields.next().and_then(unescape), fields.next()) {
-                list.add(time, &text);
+            let Some(time) = fields.next().and_then(|s| s.parse::<u64>().ok()) else { continue };
+            if let (Some(kind @ (":" | "/")), Some(text), None) = (fields.next(), fields.next(), fields.next()) {
+                if !text.is_empty() && text.len() <= MAX_TEXT {
+                    records.push((time, kind, text));
+                }
             }
         }
+        records.sort_by_key(|r| r.0);
+        let mut seen = std::collections::HashSet::new();
+        for (time, kind, text) in records.into_iter().rev() {
+            let list = if kind == ":" { &mut h.commands } else { &mut h.searches };
+            if list.0.len() < LIMIT && !seen.contains(&(kind, text)) {
+                if let Some(decoded) = unescape(text) {
+                    seen.insert((kind, text));
+                    list.0.push((time, decoded));
+                }
+            }
+        }
+        h.commands.0.reverse();
+        h.searches.0.reverse();
         Ok(h)
     }
 
     pub(super) fn save(&self, dir: &Path) -> io::Result<()> {
+        self.save_with_sync(dir, fs::File::sync_all)
+    }
+
+    fn save_with_sync(&self, dir: &Path, sync: impl FnOnce(&fs::File) -> io::Result<()>) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         // Lock a stable inode across read, merge and rename. File::lock
         // requires Rust 1.89, one release past our MSRV.
@@ -101,9 +138,18 @@ impl History {
         let _lock = {
             use std::os::fd::AsRawFd;
             let file = fs::File::open(dir)?;
-            // SAFETY: the directory descriptor stays open until save returns.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                return Err(io::Error::last_os_error());
+            use std::time::{Duration, Instant};
+            let start = Instant::now();
+            loop {
+                // SAFETY: the directory descriptor stays open until save returns.
+                if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                    break;
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::WouldBlock || start.elapsed() >= Duration::from_secs(1) {
+                    return Err(err);
+                }
+                std::thread::sleep(Duration::from_millis(25));
             }
             file
         };
@@ -130,6 +176,7 @@ impl History {
                 }
             }
             out.flush()?;
+            sync(out.get_ref())?;
             fs::rename(&tmp, dir.join("history"))
         };
         let result = write();
@@ -140,11 +187,20 @@ impl History {
     }
 
     pub(super) fn record(&mut self, search: bool, text: &str) {
+        if text.len() > MAX_TEXT || escape(text).len() > MAX_TEXT {
+            return;
+        }
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
         let list = if search { &mut self.searches } else { &mut self.commands };
         // Consecutive submissions can share a clock tick.
         let last = list.0.last().map_or(0, |(t, _)| *t);
         list.add(time.max(last.saturating_add(1)), text);
+    }
+}
+
+impl Prompts {
+    pub(super) fn record(&self, search: bool, text: &str) {
+        self.shared.lock().unwrap().record(search, text);
     }
 
     pub(super) fn reset(&mut self) {
@@ -160,7 +216,8 @@ impl History {
                 return false;
             }
         };
-        let entries = if search { &self.searches.0 } else { &self.commands.0 };
+        let h = self.shared.lock().unwrap();
+        let entries = if search { &h.searches.0 } else { &h.commands.0 };
         let (draft, at) = self.browsing.get_or_insert_with(|| (buf.clone(), entries.len()));
         let matches = |i: &usize| !filter || entries[*i].1.starts_with(draft.as_str());
         if older {
@@ -176,10 +233,25 @@ impl History {
 }
 
 impl App {
+    // Whichever thread owns shutdown takes a snapshot after restoring
+    // the terminal. Never hold the history mutex during file I/O.
+    pub(crate) fn start_history(&mut self) -> impl Fn() + Clone + Send + 'static {
+        let dir = crate::recover::state_dir();
+        let initial = History::load(&dir).unwrap_or_default();
+        let shared = self.history.shared.clone();
+        *shared.lock().unwrap() = initial;
+        move || {
+            let snapshot = shared.lock().unwrap().clone();
+            let _ = snapshot.save(&dir);
+        }
+    }
+
     pub(super) fn show_history(&mut self, arg: &str) {
+        let shared = self.history.shared.clone();
+        let h = shared.lock().unwrap();
         let (name, list) = match arg {
-            "" | ":" | "cmd" => ("Command history", &self.history.commands),
-            "/" | "?" | "search" => ("Search history", &self.history.searches),
+            "" | ":" | "cmd" => ("Command history", &h.commands),
+            "/" | "?" | "search" => ("Search history", &h.searches),
             _ => return self.notify("history: expected : or /", FlashKind::Error),
         };
         let mut rows = vec![Row::Title(format!("    #  {name}"), String::new())];
@@ -306,5 +378,83 @@ mod tests {
         assert_eq!(h.commands.0.len(), 1000);
         assert_eq!(h.commands.0[0].0, 10);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("shoin-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("history"), "1\t:\told\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn oversized_history_is_untouched() {
+        let dir = fixture("oversized");
+        let path = dir.join("history");
+        fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(64 << 20).unwrap();
+        let load = History::load(&dir);
+        let save = History::default().save(&dir);
+        assert!(load.is_err() && save.is_err());
+        assert_eq!(fs::metadata(path).unwrap().len(), 64 << 20);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn giant_record_does_not_hide_next_line() {
+        let dir = fixture("giant");
+        fs::write(dir.join("history"), format!("1\t:\t{}\n2\t:\tok\n", "a".repeat(1 << 20))).unwrap();
+        let h = History::load(&dir).unwrap();
+        assert_eq!(h.commands.0.len(), 1);
+        assert_eq!(h.commands.0[0].1, "ok");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn held_lock_abandons_save() {
+        use std::os::fd::AsRawFd;
+        use std::time::Duration;
+        let dir = fixture("locked");
+        let lock = fs::File::open(&dir).unwrap();
+        // SAFETY: lock owns this descriptor until dropped below.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let path = dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut h = History::default();
+            h.record(false, "new");
+            let _ = tx.send(h.save(&path));
+        });
+        let result = rx.recv_timeout(Duration::from_secs(3));
+        drop(lock);
+        assert_eq!(result.unwrap().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read_to_string(dir.join("history")).unwrap(), "1\t:\told\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn escaped_size_limits_submissions() {
+        let dir = fixture("escaped");
+        let mut h = History::default();
+        let boundary = "\n".repeat(MAX_TEXT / 2);
+        h.record(true, &boundary);
+        h.record(true, &format!("{boundary}x"));
+        h.save(&dir).unwrap();
+        let saved = History::load(&dir).unwrap();
+        assert_eq!(saved.searches.0.len(), 1);
+        assert_eq!(saved.searches.0[0].1, boundary);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_sync_preserves_original() {
+        let dir = fixture("sync");
+        let mut h = History::default();
+        h.record(false, "new");
+        let result = h.save_with_sync(&dir, |_| Err(io::Error::other("writeback failed")));
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(dir.join("history")).unwrap(), "1\t:\told\n");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

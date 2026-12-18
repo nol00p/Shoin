@@ -232,7 +232,7 @@ pub struct App {
 
     pub config: Config,
     pub mode: Mode,
-    history: history::History,
+    history: history::Prompts,
     /// A Tab completion cycle on the `:` line, while one is under way.
     pub(crate) completion: Option<complete::Completion>,
 
@@ -1036,7 +1036,7 @@ impl App {
             config,
             mode: Mode::Normal,
             completion: None,
-            history: history::History::default(),
+            history: history::Prompts::default(),
             flash: startup_flash,
             quit: false,
             cursor_shape: None,
@@ -1112,7 +1112,6 @@ impl App {
     }
 
     pub fn run_loop(&mut self, terminal: &mut DefaultTerminal) -> Result<crate::recover::Ended> {
-        self.history = history::History::load(&crate::recover::state_dir()).unwrap_or_default();
         if let Ok(size) = terminal.size() {
             self.term_size = (size.width, size.height);
         }
@@ -1185,7 +1184,6 @@ impl App {
             let _ = execute!(std::io::stdout(), SetCursorStyle::DefaultUserShape);
             set_cursor_color(None);
         }
-        let _ = self.history.save(&crate::recover::state_dir());
         Ok(crate::recover::Ended::Quit)
     }
 

@@ -138,9 +138,13 @@ Scroll with `j` and `k`, jump to the end with `G` and close with `q`.
 Shoin keeps the last 1,000 distinct commands and 1,000 distinct searches.
 Repeating a line moves it to the end. Empty and cancelled lines stay out.
 
-On clean exit Shoin merges both lists into the plain-text file
+Shoin merges both lists on exit, including on SIGTERM and SIGHUP.
+It uses the plain-text file
 `$XDG_STATE_HOME/shoin/history` (usually `~/.local/state/shoin/history`).
-It saves the full lines you submit, including paths and search text.
+Entries include paths and search text. Shoin skips lines longer than
+2,024 bytes after escaping. If the file exceeds 4 MiB, Shoin starts with
+empty history and leaves the file untouched. On Unix, if another editor
+holds the lock for a second, Shoin skips the save.
 
 ## Completing with Tab
 

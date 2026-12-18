@@ -305,6 +305,7 @@ fn main() -> Result<()> {
     // `ratatui::init` wraps it in one that restores the terminal: ours restores
     // by itself, and `ratatui::restore` can panic (see `recover::restore_terminal`).
     let print_panic = std::panic::take_hook();
+    let save_history = app.start_history();
     let mut terminal = ratatui::init();
     use ratatui::crossterm::event::{
         EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags,
@@ -390,7 +391,8 @@ fn main() -> Result<()> {
     // way a crash does, from a thread of their own. Frames stop before the
     // dump, and the terminal is restored only once the frame being drawn is
     // done, so no part of one lands on the shell.
-    recover::catch_signals(|sig| {
+    let save_on_signal = save_history.clone();
+    recover::catch_signals(move |sig| {
         if !recover::stop(sig) {
             // The loop's exit or a panic owns the ending and writes the
             // recovery files; this thread only makes sure the process ends.
@@ -400,6 +402,7 @@ fn main() -> Result<()> {
         recover::settle();
         recover::restore_terminal();
         recover::report();
+        save_on_signal();
         finish_external_work();
         std::process::exit(recover::signal_status());
     });
@@ -418,6 +421,7 @@ fn main() -> Result<()> {
     }
     recover::restore_terminal();
     recover::report();
+    save_history();
 
     finish_external_work();
     ended.map(|_| ())
