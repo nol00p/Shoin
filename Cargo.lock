@@ -272,6 +272,7 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
+ "filedescriptor",
  "mio",
  "parking_lot",
  "rustix",
@@ -1390,6 +1391,7 @@ version = "0.2.6"
 dependencies = [
  "anyhow",
  "clap",
+ "crossterm",
  "libc",
  "notify",
  "ratatui",

@@ -51,7 +51,17 @@ use crate::text::object;
 use crate::text::table::{self, TableAlign};
 use crate::transclude::{compile, link};
 
-const TICK: Duration = Duration::from_millis(100);
+// Crossterm 0.29's Unix tty backend skips even its parsed queue with
+// a zero timeout. Give it a small positive budget while draining.
+#[cfg(unix)]
+const DRAIN_TIMEOUT: Duration = Duration::from_micros(50);
+#[cfg(not(unix))]
+const DRAIN_TIMEOUT: Duration = Duration::ZERO;
+
+// The tty backend subtracts setup time, rounds down to whole milliseconds
+// for poll(2), then retries until the deadline. Leave room for setup so
+// the idle wait sleeps for 100 ms instead of spinning after 99 ms.
+const TICK: Duration = Duration::from_millis(100).saturating_add(DRAIN_TIMEOUT);
 
 /// How long one iteration may spend absorbing input before it has to draw.
 ///
@@ -1349,13 +1359,10 @@ impl App {
             }
             return Ok(());
         }
-        // The first event is in hand; everything after it counts only if it has
-        // arrived too. ZERO, not TICK — waiting here would hold a finished
-        // frame back for input that may never come.
         let mut first = Some(event::read()?);
         self.absorb_batch(&mut || match first.take() {
             Some(event) => Ok(Some(event)),
-            None => match event::poll(Duration::ZERO)? {
+            None => match event::poll(DRAIN_TIMEOUT)? {
                 true => Ok(Some(event::read()?)),
                 false => Ok(None),
             },
