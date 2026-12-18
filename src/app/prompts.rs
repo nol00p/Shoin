@@ -4,16 +4,23 @@ impl App {
     // ---------------------------------------------------------------- command
 
     pub(super) fn on_key_command(&mut self, key: KeyEvent, mut buf: String) {
-        // Tab and Shift-Tab complete; any other key ends the cycle and keeps
-        // the line as it stands.
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        match key.code {
-            KeyCode::Tab | KeyCode::BackTab => {
-                let forward = key.code == KeyCode::Tab && !shift;
-                self.mode = Mode::Command(self.complete(buf, forward));
-                return;
+        let direction = match key.code {
+            KeyCode::Tab => Some(!key.modifiers.contains(KeyModifiers::SHIFT)),
+            KeyCode::BackTab => Some(false),
+            KeyCode::Char(c @ ('p' | 'n')) if key.modifiers == KeyModifiers::CONTROL && self.completion.is_some() => {
+                Some(c == 'n')
             }
-            _ => self.completion = None,
+            _ => None,
+        };
+        if let Some(forward) = direction {
+            self.history.reset();
+            self.mode = Mode::Command(self.complete(buf, forward));
+            return;
+        }
+        self.completion = None;
+        if self.history.recall(false, key, &mut buf) {
+            self.mode = Mode::Command(buf);
+            return;
         }
         match field_key(key, &mut buf) {
             FieldKey::Cancel => {
@@ -23,6 +30,9 @@ impl App {
             }
             FieldKey::Submit => {
                 self.mode = Mode::Normal;
+                if !self.replaying {
+                    self.history.record(false, &buf);
+                }
                 self.run_command(&buf);
                 self.command_selection = None;
             }

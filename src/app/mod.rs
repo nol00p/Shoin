@@ -232,6 +232,7 @@ pub struct App {
 
     pub config: Config,
     pub mode: Mode,
+    history: history::Prompts,
     /// A Tab completion cycle on the `:` line, while one is under way.
     pub(crate) completion: Option<complete::Completion>,
 
@@ -936,6 +937,7 @@ mod rendered_ops;
 mod visual;
 mod insert;
 mod prompts;
+mod history;
 mod search;
 mod reveal;
 #[cfg(test)]
@@ -1034,6 +1036,7 @@ impl App {
             config,
             mode: Mode::Normal,
             completion: None,
+            history: history::Prompts::default(),
             flash: startup_flash,
             quit: false,
             cursor_shape: None,
@@ -2099,6 +2102,7 @@ impl App {
             Action::Visual => self.enter_visual(Mode::Visual),
             Action::VisualLine => self.enter_visual(Mode::VisualLine),
             Action::Command => {
+                self.history.reset();
                 self.completion = None;
                 self.command_selection = self.visual_anchor().map(|a| (a.line, self.buffer.cursor.line));
                 // From Visual the line starts with the selection's lines, as vim's.
@@ -2106,9 +2110,11 @@ impl App {
                 self.mode = Mode::Command(prefill.into());
             }
             Action::SearchForward => {
+                self.history.reset();
                 self.mode = Mode::Search { query: String::new(), reverse: false }
             }
             Action::SearchBackward => {
+                self.history.reset();
                 self.mode = Mode::Search { query: String::new(), reverse: true }
             }
             Action::Undo => self.undo_or_warn(),

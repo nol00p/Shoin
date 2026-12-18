@@ -627,6 +627,9 @@ Esc Ctrl-c Ctrl-[ :: cancel
 Ctrl-u :: clear the line
 Ctrl-w Alt-Backspace Ctrl-Backspace :: delete the last word
 Backspace Ctrl-h :: delete the last character. Cancel on an empty line except in the finder
+Up Down :: older · newer command or search starting with what you typed
+Ctrl-p Ctrl-n :: older · newer without filtering, or previous · next active completion
+:history :his :hist :histo :histor :: list commands. :history / or :history search lists searches
 Tab Shift-Tab :: next · previous completion in the command line. Before Tab, Shift-Tab starts with the last match
 
 ## Links

@@ -30,6 +30,7 @@ pub(crate) const COMMANDS: &[(&str, &[&str])] = &[
     ("fixlist", &[]),
     ("focus", &[]),
     ("help", &["h"]),
+    ("history", &["his", "hist", "histo", "histor"]),
     ("move", &["m", "mo", "mov"]),
     ("number", &["nu"]),
     ("only", &["on"]),
@@ -80,6 +81,7 @@ pub(crate) fn command_values(command: &str) -> &'static [&'static str] {
         "align" => ALIGN_VALUES,
         "embed" => EMBED_VALUES,
         "number" => NUMBER_VALUES,
+        "history" => &[":", "/", "cmd", "search"],
         _ => &[],
     }
 }
@@ -225,6 +227,7 @@ impl App {
             ("diff", false) => self.open_diff(),
             ("revert", force) => self.revert(force),
             ("help", false) => self.open_help(arg),
+            ("history", false) => self.show_history(arg),
             ("focus", false) => {
                 let mode = if arg.is_empty() {
                     Some(self.focus.next())
