@@ -23,8 +23,8 @@ name = "shoin"
 path = "src/main.rs"
 
 [dependencies]
-# TUI. crossterm is used via `ratatui::crossterm` re-export, never as a
-# separate dependency — two crossterm versions would fight over the terminal.
+# Use ratatui::crossterm throughout. Keep the Unix feature selection below
+# on the same version so only one reader owns the terminal.
 ratatui = "0.30"
 
 # Rope text buffer. Only `\n` breaks a line, as everywhere else in Shoin:
@@ -51,6 +51,9 @@ anyhow = "1.0"
 # features — so there are no dev-dependencies at all.
 
 [target.'cfg(unix)'.dependencies]
+# Select level-triggered poll: the default mio reader can return after one
+# 1024-byte read and miss the remaining bytes until another write (#232).
+crossterm = { version = "0.29", default-features = false, features = ["use-dev-tty"] }
 # Both already come in through crossterm. Use their Unix process and signal APIs.
 libc = "0.2"
 signal-hook = "0.3"
