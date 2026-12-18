@@ -92,6 +92,9 @@
 - Undoing every edit in a new, unnamed buffer brings back the start
   screen with the view on the first line, instead of keeping the old
   scroll position after the text is gone (#235, #237).
+- On Linux and macOS a long burst of keys or a large paste in one
+  terminal write no longer stops after about 1,000 keys until another
+  key arrives (#232, #244).
 
 **Performance**
 
