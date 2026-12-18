@@ -66,6 +66,11 @@
   column, and `Ctrl-e` at the end leaves the cursor on the last line.
   Jumps, `zt`, `zz`, `zb`, resizing and splitting place wrapped lines
   and lines taller than the pane as Neovim does (#240).
+- `:` commands and `/` `?` searches keep separate histories, kept
+  across sessions in Shoin's state folder (1,000 entries each; several
+  open copies merge theirs on exit). Up and Down recall them, a typed
+  prefix filters, and `:history` and `:history /` list them (#177,
+  #242).
 
 **Display**
 
