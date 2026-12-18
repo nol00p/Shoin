@@ -274,7 +274,7 @@ fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<St
             ];
             Some(KeyEvent::new(codes[rng.below(codes.len())], KeyModifiers::NONE))
         } else if roll < 27 {
-            let cs: Vec<char> = "dufbreywvo^hjkl".chars().collect();
+            let cs: Vec<char> = "dufbreywvo^hjklnp".chars().collect();
             let c = cs[rng.below(cs.len())];
             let m = if rng.below(3) == 0 { KeyModifiers::ALT } else { KeyModifiers::CONTROL };
             Some(KeyEvent::new(KeyCode::Char(c), m))

@@ -28,11 +28,14 @@ impl App {
         match self.mode.clone() {
             Mode::SubstituteConfirm => return,
             Mode::Command(mut buf) => {
+                self.history.reset();
+                self.completion = None;
                 buf.push_str(&first_line());
                 self.mode = Mode::Command(buf);
                 return;
             }
             Mode::Search { mut query, reverse } => {
+                self.history.reset();
                 query.push_str(&first_line());
                 self.mode = Mode::Search { query, reverse };
                 return;

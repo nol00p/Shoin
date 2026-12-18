@@ -128,13 +128,28 @@ Give `:help` a key, command, setting or section to open it directly, such as
 `:help gb`, `:help view`, `:help measure` or `:help tree`. Inside help,
 `/` searches every tab and `n` and `N` move between matches.
 
+## History
+
+| Command | Does |
+|---|---|
+| `:history` `:his` `:hist` `:histo` `:histor` | list commands, newest last. Use `:history /` or `:history search` for searches |
+
+Scroll with `j` and `k`, jump to the end with `G` and close with `q`.
+Shoin keeps the last 1,000 distinct commands and 1,000 distinct searches.
+Repeating a line moves it to the end. Empty and cancelled lines stay out.
+
+On clean exit Shoin merges both lists into the plain-text file
+`$XDG_STATE_HOME/shoin/history` (usually `~/.local/state/shoin/history`).
+It saves the full lines you submit, including paths and search text.
+
 ## Completing with Tab
 
 `Tab` puts the first match in place of the word being typed. `Tab` again
 puts the next, `Shift-Tab` the one before. Past the last match the line goes
-back to what you typed, and the next `Tab` starts the list again. Any other
-key keeps the line as it is and ends the list; `Enter` runs it, `Esc`
-cancels it.
+back to what you typed, and the next `Tab` starts the list again. While the list is open,
+`Ctrl-n` and `Ctrl-p` also cycle through it. `Up` and `Down` end completion
+and recall history using the current line as the prefix. `Enter` runs the
+line and `Esc` cancels it.
 
 With hints enabled, the bottom row lists the matches while you cycle.
 Brackets mark the current match.

@@ -1,7 +1,8 @@
 //! Tab completion on the `:` line, vim's way: Tab puts the first match in
 //! place of the word being typed, Tab again the next, Shift-Tab the one
-//! before, and past either end the line goes back to what was typed. Any other
-//! key keeps the line as it stands and ends the cycle.
+//! before, and past either end the line goes back to what was typed.
+//! Ctrl-n and Ctrl-p also cycle active matches. Other keys end the cycle
+//! and act on the displayed line.
 //!
 //! What completes depends on where the word is: a command name first, then a
 //! path after the commands that take one (`PATH_COMMANDS`), an option after
@@ -307,6 +308,8 @@ mod tests {
 
     #[test]
     fn command_names_complete_from_the_table() {
+        assert_eq!(words("his"), ["history"]);
+        assert_eq!(words("his s"), ["search"]);
         assert_eq!(words("b"), ["bdelete", "bnext", "bprevious", "buffer", "buffers"]);
         assert_eq!(words("  se"), ["set"], "leading blanks are skipped");
         assert_eq!(candidates("  se", Path::new("/"), &[]).0, 2);

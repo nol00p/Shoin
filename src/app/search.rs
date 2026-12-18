@@ -374,12 +374,19 @@ pub(super) fn field(text: &str, separator: char, unescape: bool) -> (String, Opt
 
 impl App {
     pub(super) fn on_key_search(&mut self, key: KeyEvent, mut query: String, reverse: bool) {
+        if self.history.recall(true, key, &mut query) {
+            self.mode = Mode::Search { query, reverse };
+            return;
+        }
         match field_key(key, &mut query) {
             FieldKey::Cancel => {
                 self.mode = Mode::Normal;
                 self.flash = None;
             }
             FieldKey::Submit => {
+                if !self.replaying {
+                    self.history.record(true, &query);
+                }
                 self.mode = Mode::Normal;
                 let (pattern, suffix) = pattern_field(&query, if reverse { '?' } else { '/' }, reverse);
                 let offset = match suffix.unwrap_or("") {

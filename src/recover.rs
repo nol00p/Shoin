@@ -555,7 +555,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Where a buffer with no file, or a file in a folder that refuses the write,
 /// is recovered to.
-fn state_dir() -> PathBuf {
+pub(crate) fn state_dir() -> PathBuf {
     let base = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         None => match std::env::var_os("HOME").filter(|v| !v.is_empty()) {

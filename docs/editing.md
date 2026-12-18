@@ -95,6 +95,9 @@ pattern. Matches are highlighted. `n` continues in the same direction and
 Use `/pattern/e` to land at the end of a match or `/pattern/+1` to land one
 line below it.
 
+Both directions share a search history. Type `/foo` and press `Up` to
+recall the last search starting with `foo`. Use `:history /` to see the list.
+
 `:%s/old/new/g` replaces every match in the file. Leave out `%` to work on the
 current line, or use a range such as `:3,7s/old/new/`. With no `g`, each
 addressed line contributes its first match. An optional count starts at the
@@ -121,6 +124,12 @@ the values `:focus`, `:align`, `:embed`, `:number` and `:export` take. `Tab`
 again puts in the next match and `Shift-Tab` the one before; past either end,
 the line goes back to what you typed. The hint bar lists the matches. Every
 command is in the [command reference](reference/commands.md).
+
+Press `Up` for an older command and `Down` for a newer one. Type `:set`
+first to recall only commands starting with `set`. Going past the newest
+match restores what you typed. The same keys work in `/` and `?`.
+`Ctrl-p` and `Ctrl-n` ignore the prefix. While Tab completion is active
+they cycle through the matches instead.
 
 A number goes to that line: `:42` is `42G`, and `:$` is the last line. Both
 keep the cursor's column, as `G` does. `:+3` and `:-2` count from the

@@ -205,6 +205,8 @@ keys and handles selection separately.
 | `Ctrl-u` | clear the line |
 | `Ctrl-w` `Alt-Backspace` `Ctrl-Backspace` | delete the last word |
 | `Backspace` `Ctrl-h` | delete the last character. On an empty line, cancel except in the finder |
+| `Up` `Down` | in `:`, `/` and `?`, recall older / newer lines starting with what you typed |
+| `Ctrl-p` `Ctrl-n` | recall older / newer lines without filtering, or cycle active completions |
 | `Tab` `Shift-Tab` | in the `:` line, complete — see [Commands](commands.md#completing-with-tab) |
 
 A tree delete prompt takes `y` or `Y` to confirm. Every other key cancels.
