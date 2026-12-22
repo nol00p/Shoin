@@ -37,11 +37,14 @@ to overwrite a config you already have.
 It is also optional. The shipped key bindings are compiled in and sit under
 whatever config you have, so a fresh install works without writing anything.
 
-## No writes you didn't ask for
+## Saving documents
 
 Autosave is off by default, because a writing tool shouldn't make writes you
 didn't ask for. When you turn it on, it keeps the same guard as `:w` and never
 overwrites a file something else has changed.
+
+Shoin saves [command and search history](reference/commands.md#history)
+separately in its state folder.
 
 ## Never pick between two versions
 
@@ -63,7 +66,7 @@ Inside tmux or screen, an image embed shows its box and caption rather than
 the picture. A multiplexer doesn't pass the picture's escapes through
 reliably, and a half-drawn image in a pane is worse than none.
 
-## Markdown and text only
+## Markdown, text and TeX
 
-Shoin edits `.md` and `.txt` files. It is a writing tool, not a code editor, so
-fenced code is highlighted for reading but there's no language tooling.
+Shoin edits Markdown, plain text and [TeX](tex.md). It highlights fenced
+code for reading but provides no language tooling.

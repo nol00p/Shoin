@@ -594,7 +594,7 @@ gg G :: first · last line. With a count, go to that line
 :42 :$ :: go to line 42 · to the last line
 :+3 :-2 :.+3 :$-1 :: a line counted from the cursor's · from the last. A range, :3,7, goes to its last line
 1 to 9 :: start a count; 0 can follow another digit
-H M L :: top · middle · bottom of the screen
+H M L :: top · middle · bottom of the screen. 3H counts from the top, 2L from the bottom. They respect scroll_off. With an operator, dH reaches the top line itself
 > gg G :42 H M L and the page keys keep the column, as j and k do; so do dd >> <<. After $, vertical moves stay at the end of each line.
 
 ## Folds — a list item with its sub-items, or a heading's section
@@ -609,11 +609,12 @@ F{c} T{c} :: the same, backward. Use Tab to find a tab in either direction
 ; , :: repeat · reverse the last f or t
 
 ## Scrolling
-Ctrl-d Ctrl-u :: half a page down · up
-Ctrl-f Ctrl-b :: a page down · up
-zt zz zb :: put the cursor line at the pane top · middle · bottom
-Ctrl-e Ctrl-y :: scroll the page a line; the cursor stays put until it would leave the screen
-mouse wheel :: scrolls the page, three lines a notch
+Ctrl-d Ctrl-u :: half a page down · up. A count sets the rows for both keys until the pane height changes
+Ctrl-f Ctrl-b :: a page down · up. 2Ctrl-f moves two pages
+zt zz zb :: put the cursor line at the pane top · middle · bottom, allowing for scroll_off
+Ctrl-e Ctrl-y :: scroll a whole line down · up. The cursor moves to keep the margin and keeps its column
+mouse wheel :: scrolls the page, three screen rows a notch
+> Ctrl-e and the wheel can bring the last line to the top, even with scroll_off set. Moving along that line keeps it there
 
 ## Search
 / ? :: search for a Vim pattern forward · backward
@@ -629,7 +630,8 @@ Ctrl-w Alt-Backspace Ctrl-Backspace :: delete the last word
 Backspace Ctrl-h :: delete the last character. Cancel on an empty line except in the finder
 Up Down :: older · newer command or search starting with what you typed
 Ctrl-p Ctrl-n :: older · newer without filtering, or previous · next active completion
-:history :his :hist :histo :histor :: list commands. :history / or :history search lists searches
+:history :his :hist :histo :histor :: list commands. :history : and :history cmd do the same. Use :history /, :history ? or :history search for searches
+> Shoin merges the two histories separately on exit, up to 1,000 entries each. The plain-text file in the state folder includes paths and search text
 Tab Shift-Tab :: next · previous completion in the command line. Before Tab, Shift-Tab starts with the last match
 
 ## Links
@@ -662,6 +664,8 @@ gu gU g~ :: lowercase · uppercase · toggle case. guu gUU g~~ take whole lines
 
 ## Quick edits
 x X :: delete the character under · before the cursor
+s :: on a rendered line with reveal set to insert, replace the character under the cursor and enter Insert
+> In Normal mode motions skip hidden markers and link addresses. x inside a bold word keeps it bold. yw from its start takes the word with its markers
 D C :: delete · change to the end of the line
 Y :: yank whole lines, like yy
 r{c} :: replace the character under the cursor. Tab inserts a tab or spaces to the next stop. Enter splits the line
@@ -779,7 +783,7 @@ const VIEW: &str = "
 :set autosave_interval :set autosave_min :: 1–5. Default 3. Minutes between autosaves
 :set clipboard :set cb :: on / off. Default off. Use the system clipboard for plain y, d and p
 :set code_syntax :set syntax :: on / off. Default on. Highlight recognized fenced code
-:set conceal :: on / off. Default on. Hide Markdown markers away from the cursor
+:set conceal :: on / off. Default on. Hide Markdown markers and draw math in Markdown and TeX
 :set embed :: {embed}. Default none. Bare toggles off and back
 :set focus :: {focus}. Default off. Bare cycles. Dim text outside the focus
 :set hints :: on / off. Default on. Show the key-hint bar
@@ -787,7 +791,7 @@ const VIEW: &str = "
 :set measure :set width :: 8–65535. Default 72. Text width in columns
 :set mouse :: on / off. Default on. Capture mouse clicks, drags and scrolling
 :set numbers :set number :set nu :: {number}. Default off. Bare toggles off and back
-:set reveal :: {reveal}. Default insert. Bare toggles. When the cursor's line shows its source: in Insert only, or always
+:set reveal :: {reveal}. Default insert. Bare toggles. Show source in Insert or on every cursor line. Visual selections and hits in hidden text show source too
 :set tab_width :set ts :: 1–16. Default 4. A tab stop every N cells on screen; the columns a tab counts in an indent. Changes reclassify open documents
 :set typewriter :set tw :: on / off. Default off. Keep the cursor line at a fixed height
 
@@ -888,6 +892,7 @@ Ctrl-w = :: equal sizes again
 
 ## TeX files
 .tex :: TeX source, highlighted: commands, environments, comments, math and verbatim. No Markdown preview; the Markdown verbs (gb, g1, the list keys, :export) say they are not available. Vim editing is unchanged. ` and ' do not auto-pair
+> Inline math and display blocks stay drawn in Normal mode. Press i to see the TeX or :set conceal off to see it everywhere. gf follows \\input, \\include and \\includegraphics. It never creates a missing file here. --export refuses .tex files
 
 ## Reloading config
 :reload :e! :: re-read the config

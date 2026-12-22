@@ -39,6 +39,12 @@ Text objects work after an operator or in Visual mode: `iw`/`aw` for a word,
 `is`/`as` a sentence, `ip`/`ap` a paragraph, `i"` inside quotes, `i(` `i[`
 `i{` `i<` inside brackets (which may span lines).
 
+On a rendered line, motions skip hidden markers and link addresses. On
+`**bold** word`, `x` on the `b` leaves `**old** word`. From the same spot
+`dw` takes the whole word with its markers, and `yw` followed by a paste
+keeps it bold. `s` removes the character under the cursor and enters Insert.
+See [Live preview](live-preview.md) for drawn blocks and tables.
+
 ## Lists
 
 A list item is a text object too. `al` is the item with its continuation
@@ -120,7 +126,7 @@ pattern uses the last search. A substitution also sets the pattern for `n`.
 `:` opens the command line. `Tab` completes the word you are typing: a
 command's name, a path after `:e`, `:w`, `:saveas` and `:wq`, an option or
 its value after `:set`, a topic after `:help`, an open buffer after `:b`, and
-the values `:focus`, `:align`, `:embed`, `:number` and `:export` take. `Tab`
+the values `:focus`, `:align`, `:embed`, `:number`, `:history` and `:export` take. `Tab`
 again puts in the next match and `Shift-Tab` the one before; past either end,
 the line goes back to what you typed. The hint bar lists the matches. Every
 command is in the [command reference](reference/commands.md).
@@ -130,6 +136,10 @@ first to recall only commands starting with `set`. Going past the newest
 match restores what you typed. The same keys work in `/` and `?`.
 `Ctrl-p` and `Ctrl-n` ignore the prefix. While Tab completion is active
 they cycle through the matches instead.
+
+`:history` lists commands and `:history /` lists searches. Shoin keeps up
+to 1,000 of each across sessions and merges them on exit. See
+[History](reference/commands.md#history) for the file and what it stores.
 
 A number goes to that line: `:42` is `42G`, and `:$` is the last line. Both
 keep the cursor's column, as `G` does. `:+3` and `:-2` count from the
@@ -183,14 +193,22 @@ In Visual mode, `zc` folds every item and section in the selected lines and
 `zo` unfolds every fold there. [`examples/folding.md`](../examples/folding.md)
 has sections and lists to try it on.
 
+## Scrolling
+
+`Ctrl-e` scrolls down a whole line and `Ctrl-y` up one. The cursor moves
+to stay within the margin, keeping its column. The mouse wheel
+scrolls three screen rows at a time, even partway through a wrapped line.
+
 `zt`, `zz` and `zb` scroll the page so the cursor's line is at the top, the
 middle or the bottom of the pane. The cursor stays where it is.
 
 `Ctrl-d` and `Ctrl-u` scroll half the pane and move the cursor the same
 number of rows, so it stays on its screen row. A count sets how many rows
-they move, then and for every `Ctrl-d` and `Ctrl-u` after it in that pane.
-`Ctrl-f` and `Ctrl-b` scroll a page, keeping two lines of the last page in
-view, and put the cursor at the top or the bottom of the new one. `H`, `M`
+both keys move in that pane, up to its height. Changing the pane's height
+resets the step to half a page.
+
+`Ctrl-f` and `Ctrl-b` scroll a page, keeping two lines in view when they
+fit, and put the cursor at the top or the bottom of the new one. `H`, `M`
 and `L` go to the top, middle or bottom line of the pane without scrolling.
 All of them then keep `scroll_off` lines between the cursor and the edge
 of the pane, as Neovim does.
@@ -265,21 +283,20 @@ of the pane, as Neovim does.
   set. Moving along that line or searching within it keeps it on top.
   A wrapped last line starts at its first row if it fits. A drawn
   block scrolls to its last row.
-- Moving up or editing restores the top margin. If that takes at least
-  half the pane height (rounded down) minus one row, with a minimum of
+- Moving up, editing, folding or resizing restores the margin. If that
+  takes at least half the pane height (rounded down) minus one row, with a minimum of
   two rows, Shoin centers the cursor as Neovim does. Near the end of
   the file it fills the remaining space with text from above. Smaller
   moves restore just the missing rows. With `scroll_off` set to 3 and
   the last line on top, `k` fills a ten-row pane and scrolls back four
   rows in a taller pane of twelve rows or more.
 - `zt` and `zb` keep `scroll_off` lines between the cursor's line and the
-  edge, as vim's do. A wrapped line is placed whole. In typewriter and
-  read-only mode the cursor sets the view, so they do nothing.
+  edge when possible. A wrapped line is placed whole if it fits. In
+  typewriter and read-only modes these keys do nothing.
 - `Ctrl-d` stops scrolling when the last line reaches the bottom of the
   pane, then moves only the cursor, down to the last line. `Ctrl-u` stops
   at the first line the same way. With nothing left to move, they do
-  nothing. Resizing the terminal sets the `Ctrl-d` amount back to half the
-  pane.
+  nothing.
 - `Ctrl-f` can scroll until the last line is at the top. In a ten-row
   pane with `scroll_off` set to 3, `Ctrl-f` from the start shows lines 9
   to 18 with the cursor on line 12, and `Ctrl-d` shows lines 6 to 15 with
@@ -396,8 +413,8 @@ of the pane, as Neovim does.
   before it. On a wrapped line the stops keep counting from the line's
   start, not the row's.
 - A line drawn with its markers hidden counts its stops from the cells it
-  draws: `**a**\tb` puts `b` at cell 4, and at cell 8 once the cursor is on
-  the line and `**` shows. Neovim, with `conceallevel` set, keeps the
+  draws: `**a**\tb` puts `b` at cell 4, and at cell 8 in Insert mode when
+  the `**` markers show. Neovim, with `conceallevel` set, keeps the
   source's stops instead.
   HTML and PDF export, like GitHub, always count a tab as 4 columns: with
   another `tab_width`, a tab-indented list can nest differently there, and
@@ -461,7 +478,7 @@ of the pane, as Neovim does.
 - The escape alias is `input.escape_alias` (default `jk`); set it to `""` to
   turn it off.
 - With the mouse on, a drag selects text the way `mouse=a` does in Vim, and
-  the wheel scrolls the page three lines at a time, like `Ctrl-e` / `Ctrl-y`.
+  the wheel [scrolls the page](#scrolling).
   Dragging while in Insert mode gives Vim's `-- (insert) VISUAL --`: an
   operator or `Esc` hands typing back. `:set mouse off` gives selection back
   to the terminal.

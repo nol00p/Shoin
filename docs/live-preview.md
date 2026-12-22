@@ -99,7 +99,7 @@ configured local renderer. See [Mermaid](mermaid.md) for setup and examples.
   belongs to the marker. A tab there is the marker's space plus
   `tab_width` − 1 columns of indent, as the list commands count it (see
   [Editing](editing.md)), and the text after it starts at the tab's stop,
-  where the line draws it with the cursor on it.
+  where it appears in Insert mode.
 - Styles nest. Emphasis, code spans and highlights inside a link's text are
   styled in the link's colour, and a link inside emphasis
   (`**see [docs](u)**`) is drawn as a link in the outer style, its address
@@ -107,8 +107,8 @@ configured local renderer. See [Mermaid](mermaid.md) for setup and examples.
 - With `layout.stable_gutter` on (the default), a line's text stays in
   place when the cursor reveals its block markers: heading `#`s, quote `>`s,
   list markers, task boxes and indent guides come back to the left of the
-  text, into the margin if need be. Inline markup moves nothing, even at the
-  start of a line: `**Note:**` reveals at the text column, so `Note` moves
+  text, into the margin if need be. Inline markers take space in the text
+  column, even at the start of a line: `**Note:**` reveals at the text column, so `Note` moves
   two cells right, and a line that starts with math shows its LaTeX from the
   text column. Off, every revealed line starts at the text column.
 - A compact quote such as `>>- a` or `>>text` draws like a spaced one, and

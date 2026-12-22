@@ -40,7 +40,7 @@ math.
 ## Display math
 
 A block opens with `$$` and closes with `$$`, on lines of their own or on
-the same line as the TeX. Away from the cursor it is drawn over as many rows
+the same line as the TeX. In Normal mode it is drawn over as many rows
 as it needs, centred in the measure. Some blocks and what they draw:
 
 ```text
@@ -102,14 +102,11 @@ equations. A `$$…$$` on one line is laid out too.
 
 ## Editing a block
 
-Put the cursor on any line of a block and all of its TeX shows, from `$$`
-to `$$`. A selection that reaches into a block shows the whole block too.
-Move away and the block is laid out again, with your changes.
+In Normal mode `j` and `k` step through the drawn rows. A click lands on
+the row you click. Press `i` to edit the line that drew that row. The whole
+block shows its TeX, from `$$` to `$$`. `Esc` lays it out again.
 
-- `j` from above lands on the block's first line, `k` from below on its
-  last; inside it they move one line at a time.
-- A click on any row of the layout puts the cursor on the block's first
-  line.
+- A Visual selection that reaches into a block shows the whole block too.
 - A search that lands inside a block shows its TeX.
 
 ## When a block is not laid out
@@ -147,8 +144,7 @@ Saving the file applies it to the running editor. See
 ## Printing and export
 
 `shoin -p notes.md` (`--render`) prints the page with every block that
-fits laid out, as the editor draws it away from the cursor. See
-[Reading](reading.md).
+fits laid out, as in Normal mode. See [Reading](reading.md).
 
 Export does not use the editor's layout, which is for the screen only.
 

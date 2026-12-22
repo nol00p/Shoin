@@ -18,6 +18,7 @@ and `tree`. See [Configuration defaults](reference/config.md) for the full listi
 
 ```toml
 [layout]
+reveal     = "insert"     # "cursor" shows source on the cursor’s line in Normal too
 measure    = 72           # text width in columns  (:set measure=N to change live)
 typewriter = false        # keep the cursor line centered
 focus      = "off"        # "paragraph" or "sentence" dims everything else
@@ -33,6 +34,7 @@ text       = "#c0caf5"
 leader = " "
 
 [editor]
+scroll_off        = 3     # rows to keep above and below the cursor when possible
 autosave          = false # write modified named buffers on a timer
 autosave_interval = 3     # minutes between them, 1–5
 autoreload        = true  # take a file's changes back when it is edited
@@ -60,7 +62,7 @@ root = "file"             # where <leader>fe / ff open: "file" (the edited
 
 | Section | What it holds |
 |---|---|
-| `[layout]` | measure, alignment, focus, numbers, typewriter, conceal, line spacing |
+| `[layout]` | measure, alignment, focus, numbers, typewriter, conceal, reveal, line spacing |
 | `[theme]` | every color, from the background to syntax highlighting and diff |
 | `[input]` | leader, mouse, the Insert-mode escape alias |
 | `[editor]` | indenting, pairs, list numbering and `Tab`, saving, autosave, autoreload, clipboard |
@@ -73,6 +75,10 @@ root = "file"             # where <leader>fe / ff open: "file" (the edited
 | `[cursor]` | cursor shape per mode, and blink |
 | `[splash]` | the start screen picture: built-in, `"none"`, or a path to your own |
 | `[keys.normal]` `[keys.insert]` `[keys.visual]` | key bindings |
+
+`:set reveal` switches between `insert` and `cursor`. Both show the source
+of a Visual selection and a search hit in hidden text. See
+[Live preview](live-preview.md) and [Scrolling](editing.md#scrolling).
 
 ## Key bindings
 

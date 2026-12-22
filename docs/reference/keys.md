@@ -20,11 +20,14 @@ In Normal and Visual mode. Motions take a count, such as `3w`.
 | `f` `t` `F` `T` | find / till the next character you type, forward / backward (`Tab` finds a tab) |
 | `;` `,` | repeat / reverse the last `f` or `t` |
 | `*` `#` | search for the word under the cursor forward / backward |
-| `H` `M` `L` | top / middle / bottom of the visible screen (`3H`: the third line from the top) |
-| `Ctrl-d` `Ctrl-u` | scroll half a page down / up, the cursor with it (`5Ctrl-d`: 5 rows, and from then on) |
-| `Ctrl-f` `Ctrl-b` | scroll a page down / up, keeping two lines of the last (`2Ctrl-f`: two pages) |
-| `Ctrl-e` `Ctrl-y` | scroll the page a line down / up; the cursor stays put until it would leave the screen |
+| `H` `M` `L` | top / middle / bottom of the visible screen (`3H` counts from the top, `2L` from the bottom, subject to `scroll_off`) |
+| `Ctrl-d` `Ctrl-u` | scroll half a page down / up, the cursor with it (`5Ctrl-d`: 5 rows for both keys until the pane height changes) |
+| `Ctrl-f` `Ctrl-b` | scroll a page down / up, keeping two lines in view when they fit (`2Ctrl-f`: two pages) |
+| `Ctrl-e` `Ctrl-y` | scroll a whole line down / up, keeping the cursor’s column |
 | `zt` `zz` `zb` | scroll the cursor's line to the top / middle / bottom of the pane |
+
+In Normal mode motions skip hidden markers and link addresses. See
+[Live preview](../live-preview.md) for moving through drawn text.
 
 ## Operators
 
@@ -492,6 +495,10 @@ In Normal mode on the word under the cursor, in Visual on the selection.
   tab and lands on a combining accent’s base character. After `$`, vertical
   motions such as `j`, `k` and `G` follow the end of each line. At a wrap,
   the caret on the first character of a new row is drawn on that row.
+- `H` and `L` respect the margin, but `dH` and `yL` reach the edge itself.
+  The wheel scrolls three screen rows at a time. Both the wheel and
+  `Ctrl-e` can bring the last line to the top. See
+  [Scrolling](../editing.md#scrolling).
 - `zt` and `zb` leave `editor.scroll_off` lines at the edge when there is
   room. `zt`, `zz` and `zb` have no effect in typewriter or read-only mode.
 - Normal and Visual share motions and prefixes except where a Visual entry

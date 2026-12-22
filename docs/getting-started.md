@@ -79,8 +79,8 @@ shoin               # a blank page, with a few ways in drawn on it
 
 Started with no file, Shoin shows a bonsai and the ways in: the file tree, how
 to start writing, how to name the file, `:help`, and how to leave. The picture
-is drawn, not typed. The buffer underneath is empty, so the first key you press
-is the first character of the file, and the picture is gone that same frame.
+is drawn over an empty buffer. Undo every edit with `u` and the start screen
+returns with the view on the first line.
 
 Then, in order: `i` to type, `Esc` (or `jk`) to stop, `:w` to save, `:q` to
 quit. `:help` (or `<leader>hl`) explains everything else, in tabs by task
