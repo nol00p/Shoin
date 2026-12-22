@@ -2,28 +2,25 @@
 
 ## Unreleased
 
-**Files**
+**TeX files**
 
-- A `.tex` file opens as TeX source, with no Markdown preview. The
-  Markdown verbs (`gb`, `g1`, the list keys, `gf`, `:export`) say
-  `not available in .tex files` and leave the text as it was, and
-  `--export` refuses a `.tex` file. Vim editing works as usual (#78,
-  #205).
+- A `.tex` file opens as TeX source, with no Markdown preview. Vim
+  editing works as usual. The Markdown verbs (`gb`, `g1`, the list keys,
+  `:export`) say `not available in .tex files` and leave the text as it
+  was, and `--export` refuses a `.tex` file. `:help tex` and a new TeX
+  files page describe it (#78, #205, #206).
 - `.tex` files are highlighted in every theme: commands, environments,
   braces, comments, math, verbatim and `\verb`, with section titles in
-  bold. `` ` `` and `'` do not auto-pair there. `:help tex` and a new
-  TeX files page describe it (#78, #206).
+  bold. `` ` `` and `'` do not auto-pair there (#206).
 - Math in `.tex` files is drawn as in Markdown: `$…$`, `\(…\)`,
   `$$…$$`, `\[…\]` and the `equation`, `align`, `gather` and
   `displaymath` environments, with the TeX shown where you edit (the
   whole block for display math). `\label`, `\tag` and `\nonumber` are
-  not drawn, and `:set conceal` off shows every line raw (#78, #208,
-  #209).
-- `gf` on `\input{x}` or `\include{x}` in a `.tex` file opens `x` or
-  `x.tex` next to the file, and on `\includegraphics{x}` the file with
-  the first extension LaTeX would try. A missing file is an error and is
-  never created; `gf` elsewhere in a `.tex` file is still refused (#78,
-  #224).
+  not drawn, and `:set conceal` off shows every line raw (#208, #209).
+- `gf` on `\input{x}` or `\include{x}` opens `x` or `x.tex` next to the
+  file, and on `\includegraphics{x}` the file with the first extension
+  LaTeX would try. A missing file is an error and is never created;
+  `gf` elsewhere in a `.tex` file is refused (#224).
 
 **Editing**
 
@@ -45,32 +42,35 @@
   and Esc draws it again. `dd`, `yy` and `cc` on a drawn block take the
   whole block, and character edits there say `drawn block — press i to
   edit`. Tables are edited as text (#220).
-- `Ctrl-e` and the mouse wheel scroll until the last line is at the top
-  of the pane, as in Neovim, even with `scroll_off` set. Moving or
-  searching within that line keeps the view; moving off it, editing,
-  folding or resizing brings the margin back where Neovim puts it: a
-  short pane is refilled from above, so `k` from the last line alone
-  centres the cursor as Neovim does (#225, #229).
-- After a jump, search, edit or resize the view is placed as Neovim
-  places it: a short move scrolls just enough to keep `scroll_off`, a
-  long one centres the cursor, and `G` fills the pane instead of leaving
-  three empty rows below the last line. Deleting lines at the end leaves
-  the empty rows, as in Neovim, and keys typed ahead give the same view
-  as typed one by one (#231).
-- `Ctrl-d`, `Ctrl-u`, `Ctrl-f`, `Ctrl-b`, `H`, `M` and `L` move the view
-  and the cursor as Neovim does. A count sets how far `Ctrl-d` and
-  `Ctrl-u` move until the pane's height changes, `3H` and `2L` count
-  from the edges, `dH` reaches the top line, and wrapped lines and drawn
-  blocks count by screen rows (#234).
-- `Ctrl-e` and `Ctrl-y` scroll by whole lines and keep the cursor's
-  column, and `Ctrl-e` at the end leaves the cursor on the last line.
-  Jumps, `zt`, `zz`, `zb`, resizing and splitting place wrapped lines
-  and lines taller than the pane as Neovim does (#240).
 - `:` commands and `/` `?` searches keep separate histories, kept
   across sessions in Shoin's state folder (1,000 entries each; several
   open copies merge theirs on exit). Up and Down recall them, a typed
   prefix filters, and `:history` and `:history /` list them (#177,
   #242).
+
+**Scrolling**
+
+- The view is placed as Neovim places it after a jump, search, edit,
+  resize or split: a short move scrolls just enough to keep
+  `scroll_off`, a long one centres the cursor, and `G` fills the pane
+  instead of leaving three empty rows below the last line. `zt`, `zz`
+  and `zb` place wrapped lines and lines taller than the pane as Neovim
+  does. Deleting lines at the end leaves the empty rows, as in Neovim,
+  and keys typed ahead give the same view as typed one by one (#229,
+  #231, #240).
+- `Ctrl-e` and the mouse wheel scroll until the last line is at the top
+  of the pane, even with `scroll_off` set, and `Ctrl-e` leaves the
+  cursor on that line. `Ctrl-e` and `Ctrl-y` scroll by whole lines and
+  keep the cursor's column. Moving or searching within the last line
+  keeps that view; moving off it, editing, folding or resizing brings
+  the margin back where Neovim puts it: a short pane is refilled from
+  above, so `k` from the last line alone centres the cursor (#225, #229,
+  #240).
+- `Ctrl-d`, `Ctrl-u`, `Ctrl-f`, `Ctrl-b`, `H`, `M` and `L` move the view
+  and the cursor as Neovim does. A count sets how far `Ctrl-d` and
+  `Ctrl-u` move until the pane's height changes, `3H` and `2L` count
+  from the edges, `dH` reaches the top line, and wrapped lines and drawn
+  blocks count by screen rows (#234).
 
 **Display**
 
