@@ -1,8 +1,8 @@
 # Math
 
 Inline formulas sit between single dollar signs: $x^2 + y^2 = r^2$,
-$\alpha \rightarrow \beta$ and $\frac{a+b}{c}$. Off the cursor's line,
-common LaTeX commands become Unicode symbols.
+$\alpha \rightarrow \beta$ and $\frac{a+b}{c}$. Common LaTeX commands
+become Unicode symbols.
 
 A display formula on one line goes between double dollar signs:
 
@@ -10,8 +10,8 @@ $$E = mc^2$$
 
 $$\sum_{i=1}^{n} i = \frac{n(n+1)}{2}$$
 
-A block can span several lines between `$$` lines. Off the cursor, a
-block is laid out over several rows. A fraction:
+A block can span several lines between `$$` lines. Here is a
+fraction laid out over several rows:
 
 $$
 \frac{a + b}{c - d} = \frac{1}{2}
@@ -58,8 +58,9 @@ $$
 \end{aligned}
 $$
 
-Move the cursor onto a formula to see its TeX: on any line of a block,
-all of the block shows.
+Try `j` and `k` on the matrix. The cursor moves over it row by row.
+Press `i` to see the whole block of TeX, then `Esc` to draw it again.
+On an inline formula, `i` shows the TeX on just that line.
 
 `math = false` under `[markdown]` in `input.conf` keeps the TeX as
 written.

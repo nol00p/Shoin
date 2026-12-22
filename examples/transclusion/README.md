@@ -46,9 +46,9 @@ point of it.
 YAML front matter at the top of `main.md` becomes the PDF's title
 block.
 
-Move the cursor onto any `![[…]]` line — it collapses back to its
-source, the same rule that shows you the `**` around bold text you
-are editing. Move away and it expands again.
+Walk through an expanded note with `j` and `k`, one row at a time.
+Press `i` on any row. What you edit here is just the `![[…]]` link.
+Press `Esc` and the note expands again.
 
 Write the finished document out — `:export md`, `:export txt`,
 `:export html` or `:export pdf` opens a dialog with a suggested

@@ -19,7 +19,8 @@ use crate::config::init::SHIPPED;
 
 /// How wide the help text is laid out. The overlay is wider on most screens;
 /// a narrower one cuts the right edge rather than reflowing.
-const WIDTH: usize = 76;
+/// At 80 columns, two margins of two, two borders and one inset leave 73.
+const WIDTH: usize = 73;
 /// The widest key column; keys longer than this put their text on the line
 /// below.
 const KEY_MAX: usize = 22;
@@ -1033,8 +1034,10 @@ mod tests {
         for cat in categories() {
             for row in &cat.rows {
                 let p = row.plain();
-                let long_keys = matches!(row, Row::Entry { keys, .. } if keys.chars().count() > KEY_MAX);
-                assert!(long_keys || p.chars().count() <= WIDTH + 2, "{}: {p:?}", cat.name);
+                // The renderer leaves three spaces before a title note, plain() two.
+                let extra = usize::from(matches!(row, Row::Title(_, note) if !note.is_empty()));
+                let cells = unicode_width::UnicodeWidthStr::width(p.as_str()) + extra;
+                assert!(cells <= 73, "{}: {p:?}", cat.name);
             }
         }
     }
