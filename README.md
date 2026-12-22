@@ -33,10 +33,11 @@ desk built into a bay by the window, and nothing else in the room.
   is organised by task and searchable, and `:help <word>` opens at any key,
   command or setting. Turn the bar off once you know the keys.
   → [Keys](docs/reference/keys.md)
-- **Live preview that never lies.** The line under the cursor shows raw
-  Markdown; every other line shows the finished text: headings, bold and
-  italic, quotes, task lists, tables and highlighted code. Tables line up
-  their columns in the file as you type.
+- **Live preview that never lies.** Every line shows the finished text:
+  headings, bold and italic, quotes, task lists, tables and highlighted
+  code. The cursor's line stays drawn in Normal mode and shows its Markdown
+  in Insert and Visual modes, where you change it. Tables line up their
+  columns in the file as you type.
   → [Live preview](docs/live-preview.md)
 - **Diagrams from plain text.** A `mermaid` fence draws as a diagram, in
   text, or as a picture on kitty, Ghostty, WezTerm or iTerm2 with
@@ -48,11 +49,16 @@ desk built into a bay by the window, and nothing else in the room.
   registers and `.` — and `gb` for bold, `gt` to tick a task, `g1`–`g6` for
   headings, `>al` and `Alt-j` to nest and move a list item with everything
   under it. `zc` folds a section or a list item into one line. Search with
-  Vim patterns and replace across a line range with `:s`.
+  Vim patterns and replace across a line range with `:s`. Scrolling and the
+  page keys place the view as Neovim does, and `:` commands and searches
+  keep their history between sessions.
   → [Editing](docs/editing.md) · [Writing](docs/writing.md)
 - **Notes that compose.** `[[links]]` you walk with `gf`, `![[embeds]]` that
   pull one note into another, and export to Markdown, text, HTML or PDF.
   → [Notes](docs/notes.md) · [Export](docs/export.md)
+- **TeX files too.** A `.tex` file opens as TeX source, highlighted in
+  every theme, with its math drawn as in Markdown, and `gf` follows
+  `\input`, `\include` and `\includegraphics`. → [TeX files](docs/tex.md)
 - **Reads like a pager, too.** `shoin -p notes.md` prints a note as the
   editor shows it — concealed, embeds expanded, pictures drawn — and
   `--pager` pages it. Pipe text in (`curl -s …/README.md | shoin -p`), or
@@ -64,8 +70,8 @@ desk built into a bay by the window, and nothing else in the room.
 - **Plain config, hot-reloaded.** A folder of TOML files; save one and the
   running editor updates. → [Configuration](docs/configuration.md)
 
-`.md` and `.txt` only. It is not a code editor, though fenced code blocks are
-highlighted in seventeen languages.
+`.md`, `.txt` and `.tex` only. It is not a code editor, though fenced code
+blocks are highlighted in seventeen languages.
 
 ## See it work
 
@@ -209,6 +215,7 @@ Files, and Config, which explains every option.
 - [Notes](docs/notes.md) — links, embeds, `gf`, pictures
 - [Reading](docs/reading.md) — print or page a note, read one piped in, open it read-only
 - [Export](docs/export.md) — Markdown, text, HTML, PDF, from the editor or the shell
+- [TeX files](docs/tex.md) — `.tex` highlighting, drawn math, `gf` on `\input`
 - [Files](docs/files.md) — saving, autosave, outside edits and `:diff`
 - [Configuration](docs/configuration.md) — the config folder, themes, key bindings
 - [Design notes](docs/design.md) — why Shoin works the way it does
