@@ -47,6 +47,9 @@ instead: it prints the page as the editor shows it, styled, with pictures.
 
 ## Details
 
+- `:export` and `--export` refuse [TeX files](tex.md). Use `shoin -p paper.tex`
+  to read one in the terminal.
+
 - Plain text keeps list indentation inside quotes: a nested item is
   indented after the quote's `>` markers as it is outside a quote. A list
   item is never wrapped, with or without `justify`.

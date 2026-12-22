@@ -2,7 +2,7 @@
 
 An image is embedded the same way a note is — with `![[…]]`. What
 changes is what the embed expands into: not the target's text, but a
-box the shape of the picture.
+box the shape of the picture. Run `:embed full` to see it.
 
 ![[shoin.png]]
 
@@ -47,8 +47,6 @@ this path".
 
 ## Where the cursor is
 
-Put the cursor on the `![[shoin.png]]` line above and the raw link
-comes back, exactly as `**bold**` does on the line you are editing.
-That is not a special case for images — it is the rule the whole
-editor is built on, and it is why an embedded picture can never be
-edited by accident: the cursor is never inside one.
+Move down the first picture with `j` and back up with `k`, one row
+at a time. Press `i` anywhere on it and there is the `![[shoin.png]]` link
+to edit. Press `Esc` and the picture comes back.

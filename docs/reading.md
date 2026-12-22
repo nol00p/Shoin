@@ -31,12 +31,15 @@ unset. A page that fits is printed as usual. A pager can't show pictures, so
 in a paged page each picture is drawn as an empty outline with its caption.
 
 When the output isn't a terminal, or `NO_COLOR` is set, `-p` prints plain
-text instead. That text is the same as
+text instead. For Markdown that text is the same as
 `shoin --export notes.md --format txt --stdout`:
 
 ```sh
 shoin -p notes.md | grep keeper
 ```
+
+For a [TeX file](tex.md), `shoin -p paper.tex` prints highlighted TeX with
+math drawn on a terminal. Piped or redirected, it prints the source.
 
 ## From a pipe
 

@@ -57,9 +57,8 @@ unsaved changes?**
 
 ## After a crash
 
-Shoin writes nothing while it runs that you did not ask for. The one exception
-is when it dies with unsaved work: a crash, a `kill`, or the terminal window
-closing. Then each modified buffer is written to a recovery file beside its
+If Shoin dies with unsaved work after a crash, a `kill` or the terminal
+window closing, each modified buffer is written to a recovery file beside its
 file, and the paths are printed once the terminal is back:
 
 ```

@@ -50,12 +50,13 @@ checkout has its own `shoin/` directory.
 shoin --config "${XDG_CONFIG_HOME:-$HOME/.config}/shoin" -R examples/mermaid/README.md
 ```
 
-In the editor, moving the cursor into a fence reveals its entire source.
+In Normal mode `j` and `k` move over the drawn rows. Press `i` to see the
+whole fence and edit it, then `Esc` to see the diagram again.
 A Visual selection that touches the fence, a search that lands in the fence
 or a substitution confirmation that touches it also reveals the source.
 Turning concealment off shows the source as well. A text diagram that is
 too wide ends each clipped row with `…`. When a preview fails or times out,
-a status row at the fence explains why. A missing
+a row in the theme’s error colour explains why. A missing
 executable shows an installation hint. Styled `--render` output waits briefly
 for previews. Redirected plain output uses the Mermaid source.
 

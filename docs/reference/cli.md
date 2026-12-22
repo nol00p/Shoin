@@ -34,13 +34,17 @@ Options:
 the terminal's width, and prints all of it. Front matter is left out, every
 `![[embed]]` is expanded in full, and pictures are drawn in a terminal that
 can show them (the same detection as the editor's). When stdout isn't a
-terminal, or `NO_COLOR` is set, it prints plain text instead, the same as
+terminal, or `NO_COLOR` is set, Markdown becomes plain text, the same as
 `--export FILE --format txt --stdout`. Styled output leaves out the hint bar.
 
 `--pager` hands a page taller than the terminal to `$PAGER` (run through
 `sh`, so flags work), or `less -R` when it's unset, and sets `LESS=R` if
 `LESS` isn't set. A pager can't show pictures, so a paged page draws their
 boxes as outlines. Output that fits on screen is printed as usual.
+
+For [TeX files](../tex.md), `-p` prints highlighted source with math drawn.
+Redirecting the output or setting `NO_COLOR` gives the original source.
+`--export` refuses these files.
 
 ## Reading stdin
 

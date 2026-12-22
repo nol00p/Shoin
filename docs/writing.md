@@ -37,6 +37,9 @@ You rarely need `ga` by hand: leaving Insert after an edit in a table aligns
 it, and the same `u` that takes back the typing takes back the alignment.
 `editor.table_align = "manual"` turns that off and leaves it to `ga`.
 
+[TeX files](tex.md) refuse Markdown formatting and list commands. There,
+`gf` follows a file command and only opens existing files.
+
 ## Writing modes
 
 ```

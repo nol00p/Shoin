@@ -27,12 +27,11 @@ read-only from the start.
 
 ## What to try
 
-- `gg`, `/flowchart TD`, then `n`: the second match is in the fence
-  below, and the cursor there reveals the flowchart's source. Clicking a
-  visible diagram also reveals its fence in edit mode.
-- `i` edits a label. Press `Esc`, then move beyond the fence to see the
-  updated diagram.
-- `:view` toggles read-only mode, where previews can show under the cursor.
+- Click the flowchart below. Try `j` and `k` to move over it row by row.
+- Press `i` to see the fence and `Esc` to draw the diagram again.
+- Try `gg`, `/flowchart TD`, then `n`. The second match is inside the
+  fence. Press `i` to read it, then `Esc` to return to the diagram.
+- `:view` toggles read-only mode.
 - `:set conceal off` shows source. Use `:set conceal on` to restore previews.
 - `:q!` discards any edits you made to the demo.
 
@@ -62,8 +61,9 @@ sequenceDiagram
 
 ## Diagram in an embedded note
 
-This embed expands when your cursor leaves the link. Enable expansion
-with `:embed full` if you opened the demo with a different config.
+The demo config expands the link below. With a different config,
+try `:embed full`. Press `i` on the note to see the link and `Esc` to
+expand it again.
 
 ![[embedded-diagram]]
 
