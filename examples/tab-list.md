@@ -17,4 +17,5 @@ same as one nested with spaces: each tab is one level.
 	2. typed up
 2. Revise
 
-Move the cursor onto a line to see its tabs.
+Try `i` on the library's copy. The bullet becomes a dash, and the two
+tabs still take up two levels. Press `Esc` to bring the bullet back.

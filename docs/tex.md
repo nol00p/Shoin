@@ -2,7 +2,7 @@
 
 A file whose name ends in `.tex` opens as TeX source. Shoin highlights it and
 edits it like any other text, with Vim's keys, but reads none of it as
-Markdown: what you see is what is in the file.
+Markdown. Math is drawn as you read and shows its TeX as you edit.
 
 ## Highlighting
 
@@ -51,13 +51,16 @@ created.
 
 ## What is not available
 
-The Markdown verbs would write Markdown into TeX source, so they refuse and
-say `not available in .tex files`, leaving the text as it was:
+Markdown commands in the editor say `not available in .tex files` and
+leave the text as it was.
 
-- the writing verbs (`gb`, `gi`, `gh`, `gk`, `gl`, `gt`, `ga`, `g0` to `g6`),
-- the list verbs (`Alt-j`, `Alt-k`, `:fixlist`); Tab inserts a tab,
-- `:export` and `shoin --export`, which read Markdown. Use
+- The writing verbs (`gb`, `gi`, `gh`, `gk`, `gl`, `gt`, `ga`, `g0` to `g6`) are unavailable.
+- The list verbs (`Alt-j`, `Alt-k`, `:fixlist`) are unavailable too.
+  `Tab` follows `editor.expand_tab`.
+- `:export` and `shoin --export` refuse TeX input. Use
   `pandoc paper.tex -o paper.pdf` instead.
+
+Outside a [file command](#following-a-file), `gf` gives the same message.
 
 Headings, lists, tables, quotes, fences, embeds and Mermaid previews are
 Markdown structure, so a `.tex` file has none of them, and nothing to fold.
@@ -75,9 +78,9 @@ what is in the file. `layout.reveal` decides when that is, as in Markdown
   `$$…$$`, `\[…\]`, and the `equation`, `equation*`, `align`, `align*`,
   `gather`, `gather*` and `displaymath` environments. The block opens on a
   line that starts with its opener, after any blanks.
-- With the cursor on any line of a display block, the whole block shows its
-  TeX, from `\begin{equation}` to `\end{equation}`. `j`, `k`, a click and a
-  search reach into a block as they do in Markdown.
+- In Normal mode `j` and `k` step through the drawn rows. Entering Insert
+  on a row or selecting any part of the block shows all its TeX, from
+  `\begin{equation}` to `\end{equation}`. See [Editing a block](math.md#editing-a-block).
 - `\label{…}`, `\tag{…}`, `\nonumber` and `\notag` are not drawn: equation
   numbers are what TeX prints, not part of the maths. `%` comments are not
   drawn either.

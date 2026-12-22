@@ -6,7 +6,7 @@ the command, then `Enter`.
 `Tab` completes the word at the end of the line: a command's name, a path
 after `:e`, `:w`, `:saveas` and `:wq`, an option and then its value after
 `:set`, a topic after `:help`, an open buffer after `:b`, and the values of
-`:focus`, `:align`, `:embed`, `:number` and `:export`. See
+`:focus`, `:align`, `:embed`, `:number`, `:history` and `:export`. See
 [Completing with Tab](#completing-with-tab).
 
 ## Files
@@ -32,6 +32,8 @@ after `:e`, `:w`, `:saveas` and `:wq`, an option and then its value after
 | `:redo` `:red` | redo, like `Ctrl-r` |
 | `:substitute /pattern/replacement/[flags] [count]` `:s` `:su` | replace the first match on each addressed line. Use `%` for the whole document and `g` for every match |
 | `:fixlist` | re-indent the list under the cursor, or every list a Visual selection or a range touches, so other tools read it as Shoin shows it — see [Editing](../editing.md#lists) |
+
+In [TeX files](../tex.md), `:fixlist` and `:export` are unavailable.
 
 Use `:s` or `:&` to repeat without flags, or `:&&` to keep the flags.
 See [Search and replace](../editing.md#search-and-replace) for patterns, flags,
@@ -101,13 +103,13 @@ Settings changed with `:set` apply to the current session.
 | `autoreload` |  | on / off | on | take outside changes when nothing is unsaved |
 | `clipboard` | `cb` | on / off | off | use the system clipboard for plain `y`, `d` and `p` |
 | `code_syntax` | `syntax` | on / off | on | highlight recognized fenced code |
-| `conceal` |  | on / off | on | hide Markdown markers away from the cursor |
+| `conceal` |  | on / off | on | hide Markdown markers and draw math in Markdown and TeX |
 | `typewriter` | `tw` | on / off | off | keep the cursor line at a fixed height |
 | `mouse` |  | on / off | on | capture mouse clicks, drags and scrolling |
 | `hints` |  | on / off | on | show the key-hint bar |
 | `focus` |  | off / paragraph / sentence | off | dim text outside the focus |
 | `numbers` | `number` `nu` | off / relative / absolute | off | set the line-number gutter |
-| `reveal` |  | insert / cursor | insert | show the cursor's line as source in Insert only, or in every mode |
+| `reveal` |  | insert / cursor | insert | show source in Insert or on every cursor line. Visual selections and hits in hidden text show source too |
 | `align` |  | left / center / right / justified | left | align the text inside the column |
 | `embed` |  | none / short / rec / full | none | choose how embedded files expand |
 
@@ -125,7 +127,7 @@ two values. Boolean options toggle.
 | `:help [topic]` `:h` | open help. Topics include `basics`, `navigation`, `editing`, `writing`, `view`, `files`, `config`. `Tab` and `Shift-Tab` switch tabs |
 
 Give `:help` a key, command, setting or section to open it directly, such as
-`:help gb`, `:help view`, `:help measure` or `:help tree`. Inside help,
+`:help gb`, `:help view`, `:help measure`, `:help tex` or `:help tree`. Inside help,
 `/` searches every tab and `n` and `N` move between matches.
 
 ## History
@@ -133,6 +135,9 @@ Give `:help` a key, command, setting or section to open it directly, such as
 | Command | Does |
 |---|---|
 | `:history` `:his` `:hist` `:histo` `:histor` | list commands, newest last. Use `:history /` or `:history search` for searches |
+
+`:history :` and `:history cmd` also list commands. `:history ?` shows the
+same searches as `:history /`. The newest entry has a `>` beside it.
 
 Scroll with `j` and `k`, jump to the end with `G` and close with `q`.
 Shoin keeps the last 1,000 distinct commands and 1,000 distinct searches.
@@ -167,6 +172,7 @@ Brackets mark the current match.
 | `set focus ` | `set focus off`, `set focus paragraph`, `set focus sentence` |
 | `set autosave=` | `set autosave=off`, `set autosave=on` |
 | `align ` | `align left`, `align center`, `align right`, `align justified` |
+| `history ` | `history :`, `history /`, `history cmd`, `history search` |
 | `export ` | `export md`, `export txt`, `export html`, `export pdf` |
 | `export html ` | `export html justify` |
 | `b no` | each open buffer whose name holds `no` |

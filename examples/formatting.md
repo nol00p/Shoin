@@ -2,8 +2,9 @@
 
 A no-clutter terminal Markdown editor. This file exercises the block
 styling — headings, lists, quotes, tables and fenced code. Open it
-to see concealment at work: the line your cursor is on shows its raw
-Markdown, every other line shows the finished text.
+to see concealment at work. In Normal mode even the line under the
+cursor shows the finished text. Press `i` to see its Markdown, then
+`Esc` to see the finished line again.
 
 ## Headings cascade through six colors
 
@@ -29,6 +30,9 @@ This paragraph has **bold**, *italic*, ***both***, ~~struck~~, ==highlit==,
 and `inline code`. A [labelled link](https://example.com), a [[Wiki Page]],
 a #project tag, a bare https://example.com/path, and an escaped \*star\*.
 
+Search for `/example.com` from the top. The first match is in the
+hidden address, so the link shows its Markdown.
+
 Underscores work too: __bold__ and _italic_. A snake_case_name and
 2 * 3 * 4 stay plain.
 
@@ -36,7 +40,8 @@ Underscores work too: __bold__ and _italic_. A snake_case_name and
 
 Inline formulas like $x^2 + y^2 = r^2$, $\alpha \rightarrow \beta$, and
 $\frac{a+b}{c}$ conceal to Unicode symbols. A display block between `$$`
-lines conceals the same way, one line at a time:
+lines has room to stack a fraction. Try `j` and `k` on the drawn rows,
+then `i` to see the whole block and `Esc` to draw it again:
 
 $$
 \oint \vec{E} \cdot d\vec{A} = \frac{Q}{\varepsilon_0}
@@ -44,8 +49,8 @@ $$
 
 ## Quotes
 
-> The active line is always rendered 1:1 with its source.
-> Every other line may conceal markup.
+> Press `V` here, then `j`. Both lines show their Markdown.
+> Press `Esc` and the quote bar comes back.
 
 ## Tables
 

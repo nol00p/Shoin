@@ -9,9 +9,9 @@ heading you did not read here is a separate note under `fragments/` or
 `reference/`, pulled in by reference rather than pasted.
 
 Press `:embed short` to expand the links in place, or `:export` to write
-the finished document out as Markdown, plain text, HTML or a PDF. Put the
-cursor on any `![[…]]` line and it collapses back to its source, the way
-`**bold**` does.
+the finished document out as Markdown, plain text, HTML or a PDF.
+Walk down the first note with `j`, row by row. Press `i` to see the
+link here in this file. Press `Esc` to read the note again.
 
 ![[fragments/attention]]
 

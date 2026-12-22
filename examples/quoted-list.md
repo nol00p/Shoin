@@ -14,9 +14,9 @@ and the list's own marker after it:
 > 1. first
 > 2. second
 
-Off the cursor's line, the `>` becomes the quote bar and the markers
-become bullets and task boxes. Move the cursor onto a line to see its
-raw Markdown.
+In Normal mode the `>` becomes a quote bar, even on the cursor's line.
+Press `i` on a task to see the `>` and the marker beside it. Press
+`Esc` and the bar and task box come back.
 
 In Insert mode, `Enter` at the end of a quoted item starts the next
 one, with both the `>` and the marker.
