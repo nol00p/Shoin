@@ -17,6 +17,10 @@ cannot reach them: a file with several hard links, someone else's file, and a
 file in a folder you cannot write to. Where the folder allows it, a backup of
 the original sits beside the file until the new text is safely written.
 
+Use `ZZ` or `:x` to save only if the buffer changed, then close the focused
+pane or, in the last pane, the buffer. `:wq` always writes. To save every
+modified buffer and quit Shoin, use `:wqa` (`:wqall`, `:xa`, `:xall`).
+
 ## Autosave
 
 Autosave is off by default. Turn it on and it writes every modified, named
@@ -104,6 +108,11 @@ abort, and the commit lands as a single undo step. `both` keeps the editor's
 version and then the file's, in the order shown on screen.
 
 ## Details
+
+- If a write fails, `:wqa` still tries the other modified buffers. Shoin
+  shows the first error and keeps all buffers open. Successful writes stand.
+  Give an unnamed draft a name with `:w path`. Use `:wqa!` to force writes
+  in read-only mode or overwrite outside changes.
 
 - Saving through a symlink writes the file it points to rather than replacing
   the link. A link to a missing file creates that file and keeps the link, as

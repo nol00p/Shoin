@@ -18,6 +18,10 @@ know Shoin; the full list is in the [key reference](reference/keys.md).
   [The command line](#the-command-line)). **Search** — `/` forward, `?`
   backward.
 
+In Normal mode, `ZZ` saves the current buffer if it changed and closes the
+pane or buffer. `ZQ` discards changes like `:q!`. To save all modified
+buffers and quit, use `:wqa`.
+
 ## Getting around
 
 ```
@@ -124,7 +128,7 @@ pattern uses the last search. A substitution also sets the pattern for `n`.
 ## The command line
 
 `:` opens the command line. `Tab` completes the word you are typing: a
-command's name, a path after `:e`, `:w`, `:saveas` and `:wq`, an option or
+command's name, a path after `:e`, `:w`, `:saveas`, `:wq` and `:x`, an option or
 its value after `:set`, a topic after `:help`, an open buffer after `:b`, and
 the values `:focus`, `:align`, `:embed`, `:number`, `:history` and `:export` take. `Tab`
 again puts in the next match and `Shift-Tab` the one before; past either end,

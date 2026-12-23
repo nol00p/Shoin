@@ -4,7 +4,7 @@ Commands manage files, panes, and settings from the command line. Type `:`,
 the command, then `Enter`.
 
 `Tab` completes the word at the end of the line: a command's name, a path
-after `:e`, `:w`, `:saveas` and `:wq`, an option and then its value after
+after `:e`, `:w`, `:saveas`, `:wq` and `:x`, an option and then its value after
 `:set`, a topic after `:help`, an open buffer after `:b`, and the values of
 `:focus`, `:align`, `:embed`, `:number`, `:history` and `:export`. See
 [Completing with Tab](#completing-with-tab).
@@ -15,7 +15,9 @@ after `:e`, `:w`, `:saveas` and `:wq`, an option and then its value after
 |---|---|
 | `:write [path]` `:w` | save; with a path, write a copy there and keep editing this file. An unnamed buffer takes the name. Add `!` to overwrite a changed or existing file |
 | `:saveas <path>` `:sav` | save to a path and edit that file from now on. Add `!` to overwrite an existing file |
-| `:wq [path]` `:x` | save and quit. A path saves under that name. Add `!` to force the write. A failed forced write keeps the editor open |
+| `:x [path]` | save if modified and close the pane or buffer (`ZZ`). A path always saves under that name |
+| `:wqa` `:wqall` `:xa` `:xall` | save every modified buffer and quit. Any failed write keeps all buffers open |
+| `:wq [path]` | save and quit. A path saves under that name. Add `!` to force the write. A failed forced write keeps the editor open |
 | `:q` | close this buffer; the last one quits |
 | `:q!` | the same, discarding changes |
 | `:qall` `:qa` `:Q` | quit every buffer. Add `!` to discard changes |
@@ -179,7 +181,7 @@ Brackets mark the current match.
 
 ## Details
 
-- The force forms are `:write!` / `:w!`, `:saveas!` / `:sav!`, `:wq!` / `:x!`, `:qall!` / `:qa!` / `:Q!`, `:bdelete!` / `:bd!`,
+- The force forms are `:write!` / `:w!`, `:saveas!` / `:sav!`, `:wq!` / `:x!`, `:wqa!` / `:wqall!` / `:xa!` / `:xall!`, `:qall!` / `:qa!` / `:Q!`, `:bdelete!` / `:bd!`,
   `:q!` and `:revert!`. `:e!` reloads the config.
 
 - A line address, alone, opens a fold it lands in, as `42G` does. In

@@ -11173,3 +11173,135 @@ mod tex_gf {
         assert_eq!(shown(&app), "one.tex");
     }
 }
+
+#[test]
+fn exit_keys_clean_preserve_mtime() {
+    for keys in ["3ZZ", ":x"] {
+        let mut app = app_with_config("body\n", crate::config::parse("").unwrap());
+        let p = saved_file(&mut app, "clean");
+        let stamp = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(stamp).unwrap();
+        if keys == ":x" { cmd(&mut app, keys); } else { feed(&mut app, keys); }
+        assert!(app.quit);
+        assert_eq!(p.metadata().unwrap().modified().unwrap(), stamp);
+        std::fs::remove_file(p).unwrap();
+    }
+}
+
+#[test]
+fn exit_keys_save_or_discard() {
+    for (keys, expected) in [("ZZ", "ody\n"), ("2ZQ", "body\n")] {
+        let mut app = app_with_config("body\n", crate::config::parse("").unwrap());
+        let p = saved_file(&mut app, "exit");
+        feed(&mut app, "x");
+        feed(&mut app, keys);
+        assert!(app.quit);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), expected);
+        std::fs::remove_file(p).unwrap();
+    }
+}
+
+#[test]
+fn exit_keys_split_and_failed_save() {
+    let mut app = app_with_config("draft\n", crate::config::parse("").unwrap());
+    app.split_pane(true);
+    feed(&mut app, "ZZ");
+    assert!(!app.quit);
+    assert_eq!(app.layout.count(), 2);
+    assert!(app.flash.as_ref().unwrap().text.as_ref().unwrap().contains("no filename"));
+    let p = saved_file(&mut app, "split");
+    feed(&mut app, "ZZ");
+    assert!(!app.quit);
+    assert_eq!(app.layout.count(), 1);
+    std::fs::remove_file(p).unwrap();
+}
+
+#[test]
+fn exit_keys_write_all() {
+    for name in ["wqa", "wqall", "xa", "xall"] {
+        let dir = two_files();
+        let mut app = App::new(Config::default(), None, None).unwrap();
+        for file in ["one.md", "two.md"] {
+            app.open_file(dir.join(file));
+            feed(&mut app, "x");
+        }
+        app.run_command(name);
+        assert!(app.quit, "{name}");
+        for file in ["one.md", "two.md"] {
+            assert!(std::fs::read_to_string(dir.join(file)).unwrap().starts_with("ile "));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn exit_keys_write_all_errors() {
+    let mut app = app_with("draft\n");
+    let dir = two_files();
+    app.open_file(dir.join("one.md"));
+    feed(&mut app, "x");
+    app.run_command("wqa");
+    assert_eq!(std::fs::read_to_string(dir.join("one.md")).unwrap(), "ile one\n");
+    assert!(!app.buffer.modified);
+    assert!(!app.quit);
+    assert_eq!(app.docs.len(), 2);
+    assert!(app.flash.as_ref().unwrap().text.as_ref().unwrap().contains("no filename"));
+    let mut app = app_with("draft\n");
+    let p = saved_file(&mut app, "view");
+    feed(&mut app, "x");
+    app.set_view(true);
+    app.run_command("wqa");
+    assert!(!app.quit && app.buffer.modified);
+    assert!(app.flash.as_ref().unwrap().text.as_ref().unwrap().contains("read-only"));
+    app.run_command("wqa!");
+    assert!(app.quit);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "raft\n");
+    std::fs::remove_file(p).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn exit_keys_completion() {
+    for name in ["wqa", "wqall", "xa", "xall"] {
+        assert!(complete::candidates(name, Path::new("."), &[]).1.contains(&name.to_string()));
+    }
+}
+
+#[test]
+fn exit_keys_refuse_conflicts_and_read_only_files() {
+    let mut app = app_with_config("body\n", crate::config::parse("").unwrap());
+    let p = saved_file(&mut app, "conflict");
+    feed(&mut app, "x");
+    let original = p.metadata().unwrap().permissions();
+    let mut locked = original.clone();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&p, locked).unwrap();
+    feed(&mut app, "ZZ");
+    assert!(!app.quit && app.buffer.modified);
+    app.run_command("wqa");
+    assert!(!app.quit && app.buffer.modified);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "body\n");
+    std::fs::set_permissions(&p, original).unwrap();
+
+    std::fs::write(&p, "outside\n").unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(10);
+    std::fs::File::options().write(true).open(&p).unwrap().set_modified(later).unwrap();
+    app.run_command("wqa");
+    assert!(!app.quit && app.buffer.modified);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "outside\n");
+    app.run_command("wqa!");
+    assert!(app.quit);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "ody\n");
+    std::fs::remove_file(p).unwrap();
+}
+
+#[test]
+fn exit_keys_can_be_remapped() {
+    let cfg = crate::config::parse("[keys.normal]\nZZ = 'none'\nZQ = 'exit'\nZX = 'force_quit'").unwrap();
+    let mut app = app_with_config("draft\n", cfg);
+    feed(&mut app, "ZQ");
+    assert!(!app.quit);
+    assert!(app.flash.as_ref().unwrap().text.as_ref().unwrap().contains("no filename"));
+    feed(&mut app, "ZX");
+    assert!(app.quit);
+}

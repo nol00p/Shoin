@@ -21,15 +21,11 @@ submitted() { capture | grep -q ':456'; }
 dismissed() { ! submitted; }
 exited() { ! mux has-session -t editor 2>/dev/null; }
 saved() { grep -qs $'\t:\t123$' "$dir/shoin/history"; }
-for action in TERM HUP :q ':q!' :wq :x ZZ ZQ leader :qa ':qa!' :qall :Q :wqa :close readonly; do
+for action in TERM HUP :q ':q!' :wq :x ZZ ZQ leader :qa ':qa!' :qall :Q :wqa :wqall :xa :xall :close readonly; do
     dir=$(mktemp -d "$root/XXXXXXXX")
     echo needle > "$dir/file.md"
     mkdir "$dir/shoin"
     touch "$dir/shoin/keys.conf"
-    # These sequences have no default bindings. Exercise both quit actions.
-    if [[ $action == ZZ || $action == ZQ ]]; then
-        printf '%s\n' '[keys.normal]' '"ZZ" = "write_quit"' '"ZQ" = "force_quit"' > "$dir/shoin/keys.conf"
-    fi
     flag=
     if [[ $action == readonly ]]; then flag=-R; fi
     mux new-session -d -s editor -e XDG_CONFIG_HOME="$dir" -e XDG_STATE_HOME="$dir" \
@@ -45,9 +41,8 @@ for action in TERM HUP :q ':q!' :wq :x ZZ ZQ leader :qa ':qa!' :qall :Q :wqa :cl
         HUP) mux kill-pane -t editor ;;
         ZZ|ZQ) mux send-keys -t editor "$action" ;;
         leader) mux send-keys -t editor Space q ;;
-        # Neither command quits. Confirm that the following quit was recorded.
+        # :close leaves the last pane open. Confirm that the following quit was recorded.
         :close) mux send-keys -t editor :close Enter :q Enter ;;
-        :wqa) mux send-keys -t editor :wqa Enter :qa Enter ;;
         readonly) mux send-keys -t editor q ;;
         *) mux send-keys -t editor "$action" Enter ;;
     esac
@@ -55,7 +50,7 @@ for action in TERM HUP :q ':q!' :wq :x ZZ ZQ leader :qa ':qa!' :qall :Q :wqa :cl
     wait_for exited
     case $action in
         :close) grep -q $'\t:\tq$' "$dir/shoin/history" ;;
-        :wqa) grep -q $'\t:\tqa$' "$dir/shoin/history" ;;
+        :wqa|:wqall|:xa|:xall) grep -q $'\t:\t'"${action#:}$" "$dir/shoin/history" ;;
     esac
     grep -q $'\t/\tneedle$' "$dir/shoin/history"
     echo "$action passed"
