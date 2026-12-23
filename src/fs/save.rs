@@ -268,6 +268,11 @@ fn hard_break(line: &str, next: Option<&str>) -> bool {
         && next.is_some_and(|n| !n.trim().is_empty())
 }
 
+#[cfg(unix)]
+fn write_denied(errno: Option<i32>) -> bool {
+    matches!(errno, Some(libc::EACCES | libc::EPERM | libc::EROFS))
+}
+
 /// Keep the editor's read-only protection even for privileged users.
 /// Unix mode bits alone cannot tell which grants apply to this process.
 pub(crate) fn read_only(path: &Path) -> std::io::Result<bool> {
@@ -284,7 +289,17 @@ pub(crate) fn read_only(path: &Path) -> std::io::Result<bool> {
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
         // SAFETY: name is NUL-terminated and lives through the call.
-        Ok(unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::W_OK, libc::AT_EACCESS) } != 0)
+        if unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::W_OK, libc::AT_EACCESS) } == 0 {
+            return Ok(false);
+        }
+        if write_denied(std::io::Error::last_os_error().raw_os_error()) {
+            return Ok(true);
+        }
+        // Effective-ID checks may be unsupported. Try real IDs, then let
+        // the write itself report any error if both checks are inconclusive.
+        // SAFETY: name is NUL-terminated and lives through the call.
+        Ok(unsafe { libc::access(name.as_ptr(), libc::W_OK) } != 0
+            && write_denied(std::io::Error::last_os_error().raw_os_error()))
     }
     #[cfg(not(unix))]
     Ok(false)
@@ -641,6 +656,18 @@ pub fn changed_externally(path: &Path, known: Option<SystemTime>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_permission_and_read_only_errors_deny_writes() {
+        for errno in [libc::EACCES, libc::EPERM, libc::EROFS] {
+            assert!(write_denied(Some(errno)), "errno {errno}");
+        }
+        for errno in [libc::EINVAL, libc::ENOSYS, libc::EIO] {
+            assert!(!write_denied(Some(errno)), "errno {errno}");
+        }
+        assert!(!write_denied(None));
+    }
 
     fn dir(tag: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};
