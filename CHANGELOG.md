@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+**Editing**
+
+- `ZZ` saves the buffer if it has changes and closes it, `ZQ` closes it
+  without saving (as `:q!`), and `:wqa` (also `:wqall`, `:xa`, `:xall`)
+  saves every changed buffer and quits, staying open if any save fails.
+  `:x` now saves only when there are changes, as in Neovim, and closes
+  what `:wq` closes (#250).
+
+**Fixes**
+
+- Saving over a file you can't write needs `!`, even when you type its
+  path or its folder is writable; Shoin no longer replaces it with a new
+  copy, and autosave leaves it alone. A failed `:wq` keeps the buffer
+  open with its error (#250).
+
 ## 0.2.7
 
 **TeX files**
