@@ -264,7 +264,7 @@ impl Buffer {
         // perfectly ordinary write.
         let same_file = self.writes_own_file(path);
         // An atomic rename can replace a read-only file in a writable directory.
-        if !force && same_file && path.metadata().is_ok_and(|m| m.permissions().readonly()) {
+        if !force && same_file && save::read_only(path)? {
             anyhow::bail!("{} is read-only", name_of(path));
         }
         if !force && same_file && save::changed_externally(path, self.disk_mtime) {
@@ -282,7 +282,7 @@ impl Buffer {
         if !force && !same_file {
             refuse_taken(path)?;
         }
-        let opts = self.save_options(path, policy);
+        let opts = self.save_options(path, policy, force);
         let mut out = save::outgoing(self.rope.to_string(), &opts);
         // A buffer that refuses the edits (read-only mode, `:view`) is written
         // untrimmed: a file it cannot follow would leave the two apart with
@@ -292,7 +292,7 @@ impl Buffer {
             let untrimmed = SaveOptions { trim_trailing_whitespace: false, ..opts };
             out = save::outgoing(self.rope.to_string(), &untrimmed);
         }
-        let mtime = save::write_text(path, &out.text, opts.line_ending)?;
+        let mtime = save::write_text(path, &out.text, &opts)?;
         self.disk_mtime = Some(mtime);
         self.was_missing = false;
         // The write settled whichever divergence there was: this text IS the
@@ -361,7 +361,7 @@ impl Buffer {
     }
 
     /// How this buffer's text goes to `path` under `policy`.
-    fn save_options(&self, path: &Path, policy: SavePolicy) -> SaveOptions {
+    fn save_options(&self, path: &Path, policy: SavePolicy, force: bool) -> SaveOptions {
         // Mid-insert, the cursor in or after its line's trailing spaces is
         // typing there: trimming them would eat the space before the next
         // word. Anywhere else the line is trimmed like any other.
@@ -369,6 +369,7 @@ impl Buffer {
         let body = self.line_text(line).trim_end().chars().count();
         let typing = policy.insert_mode && self.cursor.col >= body;
         SaveOptions {
+            force,
             line_ending: self.line_ending,
             // An empty buffer has no line to terminate, even under `always`.
             final_newline: self.rope.len_chars() != 0 && policy.final_newline.resolve(self.final_newline),
@@ -392,7 +393,7 @@ impl Buffer {
             refuse_taken(path)?;
         }
         // No line kept for the cursor: the buffer does not follow a copy.
-        let opts = SaveOptions { keep_line: None, ..self.save_options(path, policy) };
+        let opts = SaveOptions { keep_line: None, ..self.save_options(path, policy, force) };
         save::write_atomic(path, &self.rope, &opts)?;
         Ok(())
     }
@@ -408,7 +409,7 @@ impl Buffer {
         let start = self.rope.line_to_char(first);
         let end = self.rope.line_to_char((last + 1).min(self.rope.len_lines()));
         let part = ropey::Rope::from(self.rope.slice(start..end));
-        let mut opts = SaveOptions { keep_line: None, ..self.save_options(path, policy) };
+        let mut opts = SaveOptions { keep_line: None, ..self.save_options(path, policy, force) };
         if last < self.last_line() {
             opts.final_newline = true;
         }
