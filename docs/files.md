@@ -17,8 +17,8 @@ cannot reach them: a file with several hard links, someone else's file, and a
 file in a folder you cannot write to. Where the folder allows it, a backup of
 the original sits beside the file until the new text is safely written.
 
-Use `ZZ` or `:x` to save only if the buffer changed, then close the focused
-pane or, in the last pane, the buffer. `:wq` always writes. To save every
+Use `ZZ` or `:x` to save only if the buffer changed, then close it
+like `:q`, even in a split. `:wq` always writes. To save every
 modified buffer and quit Shoin, use `:wqa` (`:wqall`, `:xa`, `:xall`).
 
 ## Autosave
@@ -163,6 +163,8 @@ version and then the file's, in the order shown on screen.
   line) keeps two spaces.
 - An autosave in Insert mode leaves the line you are typing alone when the
   cursor is in or after its trailing whitespace.
+- Writing the current file in read-only mode or when the file is read-only
+  requires `!`, even if you type its path. You can still save under a new name.
 - A save in read-only mode writes the text untrimmed. Its last newline
   still follows `final_newline`.
 - Without a final newline, a save drops only the last one: blank lines at

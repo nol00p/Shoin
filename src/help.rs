@@ -819,7 +819,7 @@ const FILES: &str = "
 :saveas :sav <path> :: save to a path and edit that file from now on
 :w! :: save over a file that changed on disk, or over one :w <path> won't touch
 :wq [path] :: save and quit. A path saves under that name. Add ! to force the write
-:x [path] :: save if modified, then close the pane or buffer (ZZ). A path always saves under that name
+:x [path] :: save if modified, then close the buffer (ZZ). A path always saves under that name
 :wqa :wqall :xa :xall :: save all modified buffers and quit. Add ! to force writes. Any failure keeps Shoin open
 :q :q! :: close this buffer — the last one quits · the same, discarding changes
 :qall :qa :Q :: quit every buffer

@@ -18,8 +18,8 @@ know Shoin; the full list is in the [key reference](reference/keys.md).
   [The command line](#the-command-line)). **Search** — `/` forward, `?`
   backward.
 
-In Normal mode, `ZZ` saves the current buffer if it changed and closes the
-pane or buffer. `ZQ` discards changes like `:q!`. To save all modified
+In Normal mode, `ZZ` saves the current buffer if it changed and closes it
+like `:q`. `ZQ` discards changes like `:q!`. To save all modified
 buffers and quit, use `:wqa`.
 
 ## Getting around

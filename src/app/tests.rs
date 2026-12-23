@@ -11209,11 +11209,47 @@ fn exit_keys_split_and_failed_save() {
     assert!(!app.quit);
     assert_eq!(app.layout.count(), 2);
     assert!(app.flash.as_ref().unwrap().text.as_ref().unwrap().contains("no filename"));
-    let p = saved_file(&mut app, "split");
-    feed(&mut app, "ZZ");
-    assert!(!app.quit);
-    assert_eq!(app.layout.count(), 1);
-    std::fs::remove_file(p).unwrap();
+
+    for keys in [":wq", ":x", "ZZ"] {
+        let mut app = app_with_config("body\n", crate::config::parse("").unwrap());
+        let p = saved_file(&mut app, "split");
+        app.split_pane(true);
+        assert_eq!(app.docs.len(), 1);
+        assert_eq!(app.layout.count(), 2);
+        if keys == "ZZ" { feed(&mut app, keys); } else { cmd(&mut app, keys); }
+        assert!(app.quit, "{keys}");
+        std::fs::remove_file(p).unwrap();
+    }
+}
+
+#[test]
+fn explicit_current_file_respects_read_only() {
+    for name in ["x", "wq", "w"] {
+        for view in [false, true] {
+            let dir = two_files();
+            let p = dir.join("one.md");
+            let mut app = App::new(Config::default(), Some(p.clone()), None).unwrap();
+            feed(&mut app, "x");
+            let original = p.metadata().unwrap().permissions();
+            if view {
+                app.set_view(true);
+            } else {
+                let mut locked = original.clone();
+                locked.set_readonly(true);
+                std::fs::set_permissions(&p, locked).unwrap();
+            }
+            app.run_command(&format!("{name} {}/./one.md", dir.display()));
+            assert!(!app.quit && app.buffer.modified, "{name}, view={view}");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), "file one\n");
+            assert!(app.flash.as_ref().unwrap().text.as_ref().unwrap().contains("read-only"));
+            let copy = dir.join("new.md");
+            app.run_command(&format!("{name} {}", copy.display()));
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), "ile one\n");
+            assert_eq!(app.quit, name != "w");
+            std::fs::set_permissions(&p, original).unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
 }
 
 #[test]

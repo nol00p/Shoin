@@ -117,7 +117,7 @@ and `list_indent` and `list_outdent` (Insert) — see
 
 | Key | Does |
 |---|---|
-| `ZZ` | save if modified and close the pane or buffer (`:x`) |
+| `ZZ` | save if modified and close the buffer (`:x`) |
 | `ZQ` | discard changes and close the buffer (`:q!`) |
 | `i` `a` | enter Insert before / after the cursor |
 | `I` `A` | enter Insert at the first non-blank / at the end of the line |
@@ -424,7 +424,7 @@ In Normal mode on the word under the cursor, in Visual on the selection.
 | `save_stay_insert` | | `Ctrl-s` (Insert) | save without leaving Insert |
 | `save_quit` | `write_quit` `wq` | | save and quit |
 | `quit` | | `<leader>q` | quit, refusing with unsaved changes |
-| `exit` | | `ZZ` | save if modified and close the pane or buffer |
+| `exit` | | `ZZ` | save if modified and close the buffer |
 | `force_quit` | `quit!` | `ZQ` | quit, discarding changes |
 | `command` | | `:` | the command line |
 | `search_forward` | `search` | `/` | search forward |

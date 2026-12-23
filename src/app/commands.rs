@@ -109,15 +109,6 @@ pub(crate) fn canonical(table: &[(&'static str, &[&str])], typed: &str) -> Optio
         .map(|(name, _)| *name)
 }
 
-// An atomic rename can replace a read-only file in a writable directory.
-// Require an explicit force before doing that on exit.
-fn save_on_exit(buffer: &mut Buffer, policy: crate::fs::save::SavePolicy, force: bool) -> Result<()> {
-    if !force && buffer.path.as_ref().is_some_and(|p| p.metadata().is_ok_and(|m| m.permissions().readonly())) {
-        anyhow::bail!("{} is read-only", buffer.display_name());
-    }
-    buffer.save(policy, force)
-}
-
 impl App {
     pub(crate) fn run_command(&mut self, cmd: &str) {
         let cmd = cmd.trim_start();
@@ -574,22 +565,12 @@ impl App {
     fn write_quit(&mut self, arg: &str, force: bool, exit: bool) {
         let saved = if !arg.is_empty() {
             self.save_as(arg, force)
-        } else if !exit {
-            self.write(None, force)
-        } else if !self.buffer.modified {
-            true
         } else {
-            if !force && self.refuse_read_only() {
-                return;
-            }
-            let policy = crate::fs::save::SavePolicy::from_config(&self.config.editor);
-            let result = save_on_exit(&mut self.buffer, policy, force);
-            self.after_write(result)
+            (exit && !self.buffer.modified) || self.write(None, force)
         };
-        if !saved || (exit && self.close_pane()) {
-            return;
+        if saved {
+            self.try_quit(false);
         }
-        self.try_quit(false);
     }
 
     /// Like Neovim, keep trying after a failed write. Leave every pane and
@@ -604,7 +585,7 @@ impl App {
             if !doc.buffer.modified {
                 continue;
             }
-            if let Err(e) = save_on_exit(&mut doc.buffer, policy, force) {
+            if let Err(e) = doc.buffer.save(policy, force) {
                 failure.get_or_insert_with(|| e.to_string());
             }
         }
@@ -634,6 +615,9 @@ impl App {
                 return self.write_copy(&p, force);
             }
         }
+        if !force && self.refuse_read_only() {
+            return false;
+        }
         let policy = crate::fs::save::SavePolicy::from_config(&self.config.editor);
         let result = self.buffer.save(policy, force);
         self.after_write(result)
@@ -643,6 +627,9 @@ impl App {
     /// make it this buffer's file, styled by its new extension.
     fn save_as(&mut self, typed: &str, force: bool) -> bool {
         let p = self.typed_path(typed);
+        if !force && self.buffer.writes_own_file(&p) && self.refuse_read_only() {
+            return false;
+        }
         // A file is edited in ONE buffer (`open_file` holds to that); taking
         // over another buffer's file would leave two copies racing to save.
         let current = self.current();

@@ -15,7 +15,7 @@ after `:e`, `:w`, `:saveas`, `:wq` and `:x`, an option and then its value after
 |---|---|
 | `:write [path]` `:w` | save; with a path, write a copy there and keep editing this file. An unnamed buffer takes the name. Add `!` to overwrite a changed or existing file |
 | `:saveas <path>` `:sav` | save to a path and edit that file from now on. Add `!` to overwrite an existing file |
-| `:x [path]` | save if modified and close the pane or buffer (`ZZ`). A path always saves under that name |
+| `:x [path]` | save if modified and close the buffer (`ZZ`). A path always saves under that name |
 | `:wqa` `:wqall` `:xa` `:xall` | save every modified buffer and quit. Any failed write keeps all buffers open |
 | `:wq [path]` | save and quit. A path saves under that name. Add `!` to force the write. A failed forced write keeps the editor open |
 | `:q` | close this buffer; the last one quits |

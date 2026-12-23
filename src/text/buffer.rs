@@ -263,6 +263,10 @@ impl Buffer {
         // an mtime for a different path, and comparing the two would refuse a
         // perfectly ordinary write.
         let same_file = self.writes_own_file(path);
+        // An atomic rename can replace a read-only file in a writable directory.
+        if !force && same_file && path.metadata().is_ok_and(|m| m.permissions().readonly()) {
+            anyhow::bail!("{} is read-only", name_of(path));
+        }
         if !force && same_file && save::changed_externally(path, self.disk_mtime) {
             anyhow::bail!("{} changed on disk — :w! to overwrite", name_of(path));
         }
