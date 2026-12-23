@@ -47,14 +47,16 @@ pub(crate) const COMMANDS: &[(&str, &[&str])] = &[
     ("undo", &["u", "un", "und"]),
     ("view", &[]),
     ("vsplit", &["vs", "vsp"]),
-    ("wq", &["x"]),
+    ("wq", &[]),
+    ("wqa", &["wqall", "xa", "xall"]),
     ("write", &["w"]),
+    ("x", &[]),
     ("yank", &["y", "ya", "yan"]),
     ("zen", &[]),
 ];
 
 /// The commands whose argument is a path, by their name in `COMMANDS`.
-pub(crate) const PATH_COMMANDS: &[&str] = &["edit", "saveas", "wq", "write"];
+pub(crate) const PATH_COMMANDS: &[&str] = &["edit", "saveas", "wq", "write", "x"];
 
 /// The values a `:set` option takes, by its name in `OPTIONS`: on and off
 /// for a toggle, the named choices for the rest. A number has none to list.
@@ -95,7 +97,8 @@ pub(crate) const NUMBER_OPTIONS: &[&str] = &["autosave_interval", "line_spacing"
 /// anywhere, so none is ever the change `.` repeats. A new command that
 /// opens, closes or switches a buffer or pane goes here too.
 pub(crate) const WINDOW_COMMANDS: &[&str] = &[
-    "q", "qall", "wq", "split", "vsplit", "close", "only", "bnext", "bprevious", "buffer", "bdelete", "edit",
+    "q", "qall", "wq", "wqa", "x",
+    "split", "vsplit", "close", "only", "bnext", "bprevious", "buffer", "bdelete", "edit",
 ];
 
 /// A typed name's entry in `table`, by its name or one of its other names.
@@ -198,29 +201,9 @@ impl App {
                     self.open_file(self.typed_path(arg));
                 }
             }
-            // With a path, `:wq` saves the buffer AS that file and then
-            // quits: a copy (what `:w <path>` writes) would leave this file's
-            // edits unsaved, and `:wq!` would then throw them away.
-            ("wq", false) => {
-                if arg.is_empty() {
-                    self.write(None, false);
-                } else {
-                    self.save_as(arg, false);
-                }
-                self.try_quit(false);
-            }
-            // The `!` forces the WRITE, not the quit: a write that fails
-            // still keeps the editor open, or the unsaved text would be lost.
-            ("wq", true) => {
-                let written = if arg.is_empty() {
-                    self.write(None, true)
-                } else {
-                    self.save_as(arg, true)
-                };
-                if written {
-                    self.try_quit(true);
-                }
-            }
+            ("wq" | "x", force) => self.write_quit(arg, force, command == "x"),
+            ("wqa", force) if arg.is_empty() => self.write_quit_all(force),
+            ("wqa", _) => self.notify("usage: :wqa[!]", FlashKind::Error),
             ("undo", false) => self.undo_or_warn(),
             ("redo", false) => self.redo_or_warn(),
             ("reload", false) => self.reload_config(),
@@ -577,6 +560,45 @@ impl App {
         self.notify(format!("set {key}"), FlashKind::Info);
     }
 
+    /// A path always saves under that name. Without one, only `:wq`
+    /// writes a clean buffer. Force applies to the write, never the quit.
+    fn write_quit(&mut self, arg: &str, force: bool, exit: bool) {
+        let saved = if !arg.is_empty() {
+            self.save_as(arg, force)
+        } else {
+            (exit && !self.buffer.modified) || self.write(None, force)
+        };
+        if saved {
+            self.try_quit(false);
+        }
+    }
+
+    /// Like Neovim, keep trying after a failed write. Leave every pane and
+    /// buffer in place on failure, including the ones already saved.
+    fn write_quit_all(&mut self, force: bool) {
+        if !force && self.docs.iter().any(|d| d.buffer.modified) && self.refuse_read_only() {
+            return;
+        }
+        let policy = crate::fs::save::SavePolicy::from_config(&self.config.editor);
+        let mut failure = None;
+        for doc in &mut self.docs {
+            if !doc.buffer.modified {
+                continue;
+            }
+            if let Err(e) = doc.buffer.save(policy, force) {
+                failure.get_or_insert_with(|| e.to_string());
+            }
+        }
+        self.claim_save_revisions();
+        self.disk_changed();
+        self.arm_autosave();
+        if let Some(message) = failure {
+            self.notify(message, FlashKind::Error);
+        } else {
+            self.quit_all(false);
+        }
+    }
+
     /// `:w`. True when the file was written.
     ///
     /// `:w <path>` on a buffer that already has a file writes a COPY and keeps
@@ -593,6 +615,9 @@ impl App {
                 return self.write_copy(&p, force);
             }
         }
+        if !force && self.refuse_read_only() {
+            return false;
+        }
         let policy = crate::fs::save::SavePolicy::from_config(&self.config.editor);
         let result = self.buffer.save(policy, force);
         self.after_write(result)
@@ -602,6 +627,9 @@ impl App {
     /// make it this buffer's file, styled by its new extension.
     fn save_as(&mut self, typed: &str, force: bool) -> bool {
         let p = self.typed_path(typed);
+        if !force && self.buffer.writes_own_file(&p) && self.refuse_read_only() {
+            return false;
+        }
         // A file is edited in ONE buffer (`open_file` holds to that); taking
         // over another buffer's file would leave two copies racing to save.
         let current = self.current();

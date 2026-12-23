@@ -199,6 +199,8 @@ fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<St
     } else {
         app_with(DOCS[rng.below(DOCS.len())])
     };
+    let config = crate::config::parse("").unwrap();
+    app.keymap = Keymap::from_config(&config.keys, &config.input.leader).0;
     // Half the sessions preview Mermaid fences with the stub renderer, and
     // some of those as pictures, on a terminal that takes them.
     if mermaid && rng.below(2) == 0 {
@@ -212,6 +214,7 @@ fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<St
         app.active = app.active_set(app.anchor);
     }
     let original = text(&app);
+    let original_id = app.id;
     let sizes = [(80u16, 24u16), (40, 10), (20, 5), (10, 3), (3, 2), (1, 1), (200, 60), (0, 0), (5, 30), (120, 4)];
     let (mut w, mut h) = sizes[rng.below(sizes.len())];
     app.term_size = (w, h);
@@ -333,6 +336,13 @@ fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<St
             if !overlay && !matches!(app.mode, Mode::Insert) {
                 app.run(Command::bare(a));
                 app.sync_after_input();
+            }
+            None
+        } else if roll == 38 && app.is_clean() && !overlay {
+            let keys = if rng.below(2) == 0 { "ZZ" } else { "ZQ" };
+            trace.push(keys.into());
+            for ch in keys.chars() {
+                key(&mut app, KeyCode::Char(ch));
             }
             None
         } else if roll == 39 && app.is_clean() && !overlay {
@@ -510,7 +520,8 @@ fn session(seed: u64, steps: usize, mermaid: bool, tex: bool, trace: &mut Vec<St
     for _ in 0..3 {
         key(&mut app, KeyCode::Esc);
     }
-    if app.current() != 0 || app.docs.len() != 1 {
+    // Closing the original can leave a different document at index zero.
+    if app.id != original_id || app.docs.len() != 1 {
         return Ok(());
     }
     let fin = text(&app);

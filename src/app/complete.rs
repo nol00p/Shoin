@@ -64,7 +64,11 @@ pub(crate) fn candidates(line: &str, base: &Path, buffers: &[String]) -> (usize,
     let rest = &line[lead..];
     let Some(name_end) = rest.find(char::is_whitespace) else {
         // Still typing the command's name.
-        let names = COMMANDS.iter().map(|(name, _)| *name).filter(|n| n.starts_with(rest));
+        // Offer all four write-and-quit spellings once typing starts.
+        let names = COMMANDS.iter().flat_map(|&(name, aliases)| {
+            let extra = if name == "wqa" && !rest.is_empty() { aliases } else { &[] };
+            std::iter::once(name).chain(extra.iter().copied())
+        }).filter(|n| n.starts_with(rest));
         return (lead, sorted(names.map(String::from).collect()), false);
     };
     let name = &rest[..name_end];

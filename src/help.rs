@@ -539,6 +539,7 @@ Command :: : then a command, Enter to run it. Tab and Shift-Tab cycle completion
 i :: start typing
 Esc :: stop typing
 :w :: save — Ctrl-s and <leader>w too
+ZZ ZQ :: save if modified and close (:x) · discard and close (:q!)
 :q :: close this buffer; the last one quits
 u Ctrl-r :: undo · redo in Normal
 . :: repeat the last change in Normal
@@ -817,10 +818,13 @@ const FILES: &str = "
 :w :write [path] :: save; with a path, write a copy there and keep editing this file. An unnamed buffer takes the name
 :saveas :sav <path> :: save to a path and edit that file from now on
 :w! :: save over a file that changed on disk, or over one :w <path> won't touch
-:wq [path] :x :: save and quit. A path saves under that name. Add ! to force the write
+:wq [path] :: save and quit. A path saves under that name. Add ! to force the write
+:x [path] :: save if modified, then close the buffer (ZZ). A path always saves under that name
+:wqa :wqall :xa :xall :: save all modified buffers and quit. Add ! to force writes. Any failure keeps Shoin open
 :q :q! :: close this buffer — the last one quits · the same, discarding changes
 :qall :qa :Q :: quit every buffer
 :w! :write! :saveas! :sav! :: force a write
+:wqa! :wqall! :xa! :xall! :: force writes and quit only if all succeed
 :wq! :x! :: force the write and quit if it succeeds
 :qall! :qa! :Q! :: discard changes and quit every buffer
 

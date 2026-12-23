@@ -2078,10 +2078,8 @@ impl App {
             Action::Save | Action::SaveStayInsert => {
                 self.write(None, false);
             }
-            Action::WriteQuit => {
-                self.write(None, false);
-                self.try_quit(false);
-            }
+            Action::WriteQuit => self.run_command("wq"),
+            Action::Exit => self.run_command("x"),
             Action::Quit { force } => self.try_quit(force),
             Action::Insert => self.enter_insert(),
             Action::Append => {
@@ -2443,6 +2441,7 @@ fn ends_command(action: &Action) -> bool {
             | Action::FindFile { .. }
             | Action::FileTree { .. }
             | Action::Quit { .. }
+            | Action::Exit
             | Action::WriteQuit
     )
 }

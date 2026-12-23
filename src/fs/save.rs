@@ -27,6 +27,7 @@ use ropey::Rope;
 use crate::text::buffer::LineEnding;
 
 pub struct SaveOptions {
+    pub force: bool,
     pub line_ending: LineEnding,
     pub final_newline: bool,
     pub trim_trailing_whitespace: bool,
@@ -267,6 +268,43 @@ fn hard_break(line: &str, next: Option<&str>) -> bool {
         && next.is_some_and(|n| !n.trim().is_empty())
 }
 
+#[cfg(unix)]
+fn write_denied(errno: Option<i32>) -> bool {
+    matches!(errno, Some(libc::EACCES | libc::EPERM | libc::EROFS))
+}
+
+/// Keep the editor's read-only protection even for privileged users.
+/// Unix mode bits alone cannot tell which grants apply to this process.
+pub(crate) fn read_only(path: &Path) -> std::io::Result<bool> {
+    let meta = match path.metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if meta.permissions().readonly() {
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: name is NUL-terminated and lives through the call.
+        if unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::W_OK, libc::AT_EACCESS) } == 0 {
+            return Ok(false);
+        }
+        if write_denied(std::io::Error::last_os_error().raw_os_error()) {
+            return Ok(true);
+        }
+        // Effective-ID checks may be unsupported. Try real IDs, then let
+        // the write itself report any error if both checks are inconclusive.
+        // SAFETY: name is NUL-terminated and lives through the call.
+        Ok(unsafe { libc::access(name.as_ptr(), libc::W_OK) } != 0
+            && write_denied(std::io::Error::last_os_error().raw_os_error()))
+    }
+    #[cfg(not(unix))]
+    Ok(false)
+}
+
 /// Returns the new mtime, for external-modification tracking.
 ///
 /// A symlink is written through to the file it names: renaming over the link
@@ -274,16 +312,16 @@ fn hard_break(line: &str, next: Option<&str>) -> bool {
 /// A link to a missing file makes that file, as vim does; see [`through_links`].
 pub fn write_atomic(path: &Path, rope: &Rope, opts: &SaveOptions) -> Result<SystemTime> {
     let text = outgoing(rope.chunks().collect(), opts).text;
-    write_text(path, &text, opts.line_ending)
+    write_text(path, &text, opts)
 }
 
 /// `write_atomic` for text `outgoing` has already prepared, so a caller that
 /// needs that text too computes it once.
-pub fn write_text(path: &Path, text: &str, line_ending: LineEnding) -> Result<SystemTime> {
+pub fn write_text(path: &Path, text: &str, opts: &SaveOptions) -> Result<SystemTime> {
     let resolved = through_links(path)?;
     let path = resolved.as_path();
 
-    let text: std::borrow::Cow<str> = match line_ending {
+    let text: std::borrow::Cow<str> = match opts.line_ending {
         LineEnding::Crlf => text.replace('\n', "\r\n").into(),
         LineEnding::Lf => text.into(),
     };
@@ -291,18 +329,17 @@ pub fn write_text(path: &Path, text: &str, line_ending: LineEnding) -> Result<Sy
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty());
     let dir = dir.unwrap_or_else(|| Path::new("."));
 
-    // One look at the file answers every question below: whether it exists,
-    // its links, owner, group and mode.
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file());
+    if !opts.force && meta.as_ref().is_some_and(|m| m.permissions().readonly()) {
+        anyhow::bail!("{} is read-only", path.display());
+    }
 
-    // A rename gives the path a new inode. When other names share the old one
-    // (hard links), only this name would see the new text: write into the
-    // inode itself so they all do. A file the user may not write keeps the
-    // rename, which the folder's permission allows: refusing a save that used
-    // to work is no fix.
+    // Write shared inodes in place so every hard link sees the new text.
     if meta.as_ref().is_some_and(shares_its_inode) {
-        if let Ok(written) = write_in_place(path, dir, &text, true) {
-            return written;
+        match write_in_place(path, dir, &text, true) {
+            Ok(written) => return written,
+            Err(e) if !opts.force => return Err(e).with_context(|| format!("writing {}", path.display())),
+            Err(_) => {}
         }
     }
 
@@ -330,16 +367,16 @@ pub fn write_text(path: &Path, text: &str, line_ending: LineEnding) -> Result<Sy
         if !keeps_owner_and_group(&created, m) {
             drop(created);
             let _ = std::fs::remove_file(&tmp);
-            if let Ok(written) = write_in_place(path, dir, &text, true) {
-                return written;
+            match write_in_place(path, dir, &text, true) {
+                Ok(written) => return written,
+                Err(e) if !opts.force => return Err(e).with_context(|| format!("writing {}", path.display())),
+                Err(_) => {}
             }
-            // Not writable in place either: the rename the folder allows is
-            // still better than refusing, as it was before.
-            return write_atomic_in(path, dir, &text, meta.as_ref());
+            return write_atomic_in(path, dir, &text, meta.as_ref(), opts.force);
         }
     }
 
-    finish_rename(path, dir, &tmp, created, &text, meta.as_ref())
+    finish_rename(path, dir, &tmp, created, &text, meta.as_ref(), opts.force)
 }
 
 /// The file a save to `path` writes: `path` itself, or the file at the end of
@@ -389,10 +426,11 @@ fn write_atomic_in(
     dir: &Path,
     text: &str,
     meta: Option<&std::fs::Metadata>,
+    force: bool,
 ) -> Result<SystemTime> {
     let (tmp, created) = create_beside(path, dir, "swtmp")
         .with_context(|| format!("creating a temp file in {}", dir.display()))?;
-    finish_rename(path, dir, &tmp, created, text, meta)
+    finish_rename(path, dir, &tmp, created, text, meta, force)
 }
 
 /// Write the temp file, give it the original's mode, rename it over `path`.
@@ -403,6 +441,7 @@ fn finish_rename(
     created: std::fs::File,
     text: &str,
     meta: Option<&std::fs::Metadata>,
+    force: bool,
 ) -> Result<SystemTime> {
     // Everything from here can fail, and a failure must not leave a temp file
     // sitting beside the file — a dotfile the editor hides and the reader
@@ -418,6 +457,10 @@ fn finish_rename(
             f.sync_all()?;
         }
 
+        // Permissions may have changed while the temp file was written.
+        if !force && read_only(path)? {
+            anyhow::bail!("{} is read-only", path.display());
+        }
         std::fs::rename(tmp, path)
             .with_context(|| format!("replacing {} with {}", path.display(), tmp.display()))?;
 
@@ -614,6 +657,18 @@ pub fn changed_externally(path: &Path, known: Option<SystemTime>) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn only_permission_and_read_only_errors_deny_writes() {
+        for errno in [libc::EACCES, libc::EPERM, libc::EROFS] {
+            assert!(write_denied(Some(errno)), "errno {errno}");
+        }
+        for errno in [libc::EINVAL, libc::ENOSYS, libc::EIO] {
+            assert!(!write_denied(Some(errno)), "errno {errno}");
+        }
+        assert!(!write_denied(None));
+    }
+
     fn dir(tag: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static N: AtomicUsize = AtomicUsize::new(0);
@@ -629,6 +684,7 @@ mod tests {
 
     fn opts(final_newline: bool, trim: bool) -> SaveOptions {
         SaveOptions {
+            force: false,
             line_ending: LineEnding::Lf,
             final_newline,
             trim_trailing_whitespace: trim,
@@ -854,6 +910,7 @@ mod tests {
         let d = dir("crlf");
         let p = d.join("a.md");
         let o = SaveOptions {
+            force: false,
             line_ending: LineEnding::Crlf,
             final_newline: true,
             trim_trailing_whitespace: false,
@@ -1086,25 +1143,30 @@ mod tests {
             .collect()
     }
 
-    /// A hard-linked file the user may not write, in a folder they may: the
-    /// rename still works there, so the save must not fail where it used to.
     #[cfg(unix)]
     #[test]
-    fn a_read_only_hard_linked_file_still_saves_by_rename() {
+    fn read_only_hard_link_requires_force() {
         use std::os::unix::fs::PermissionsExt;
         let d = dir("rolink");
-        if running_as_root(&d) {
-            return;
-        }
+        let root = running_as_root(&d);
         let p = d.join("a.md");
         std::fs::write(&p, "old\n").unwrap();
-        std::fs::hard_link(&p, d.join("b.md")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // The owner cannot use group or other grants. Root bypasses DAC.
+        let mode = if root { 0o444 } else { 0o466 };
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
         let before = inode(&p);
 
-        write_atomic(&p, &Rope::from_str("new\n"), &opts(true, false)).unwrap();
+        let new = Rope::from_str("new\n");
+        assert!(read_only(&p).unwrap());
+        assert!(write_atomic(&p, &new, &opts(true, false)).is_err());
+        assert_eq!(inode(&p), before);
+        std::fs::hard_link(&p, d.join("b.md")).unwrap();
+        assert!(write_atomic(&p, &new, &opts(true, false)).is_err());
+        assert_eq!(inode(&p), before);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "old\n");
+        write_atomic(&p, &new, &SaveOptions { force: true, ..opts(true, false) }).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new\n");
-        assert_ne!(inode(&p), before, "renamed, not written in place");
+        if !root { assert_ne!(inode(&p), before); }
         std::fs::remove_dir_all(&d).ok();
     }
 
