@@ -7,6 +7,7 @@
 //!   named     := "Esc" | "CR" | "Tab" | "Space" | "BS" | "Del"
 //!              | "Up" | "Down" | "Left" | "Right"
 //!              | "Home" | "End" | "PageUp" | "PageDown"
+//!              | "F1" ... "F12"
 //!              | "leader" | CHAR
 //!
 //! Examples: `"gg"` → `[g, g]` · `"<C-s>"` → `[ctrl+s]` · `"<leader>w"` → `[leader, w]`
@@ -70,6 +71,15 @@ fn parse_bracketed(token: &str) -> Result<Key> {
 }
 
 fn named_key(name: &str) -> Result<KeyCode> {
+    if let Some(n) = name
+        .strip_prefix('F')
+        .or_else(|| name.strip_prefix('f'))
+        .and_then(|n| n.parse::<u8>().ok())
+        .filter(|n| (1..=12).contains(n))
+    {
+        return Ok(KeyCode::F(n));
+    }
+
     let mut chars = name.chars();
     if let (Some(c), None) = (chars.next(), chars.clone().next()) {
         // Single character.
@@ -112,5 +122,10 @@ mod tests {
         assert_eq!(parse_seq("<CR>", " ").unwrap()[0].code, KeyCode::Enter);
         assert!(parse_seq("<C->", " ").is_err());
         assert!(parse_seq("<Bogus>", " ").is_err());
+
+        assert!(named_key("F1").is_ok());
+        assert!(named_key("f12").is_ok());
+        assert!(named_key("F0").is_err());
+        assert!(named_key("F13").is_err());
     }
 }

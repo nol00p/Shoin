@@ -275,6 +275,7 @@ fn key_label(key: &Key) -> String {
         KeyCode::End => "End".into(),
         KeyCode::PageUp => "PgUp".into(),
         KeyCode::PageDown => "PgDn".into(),
+        KeyCode::F(n) => format!("F{n}"),
     };
     let mut out = String::new();
     if key.ctrl {

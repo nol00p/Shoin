@@ -114,6 +114,7 @@ impl Key {
             Ct::End => KeyCode::End,
             Ct::PageUp => KeyCode::PageUp,
             Ct::PageDown => KeyCode::PageDown,
+            Ct::F(n) => KeyCode::F(n),
             _ => return None,
         };
         let m = ev.modifiers;
@@ -183,6 +184,7 @@ pub enum KeyCode {
     End,
     PageUp,
     PageDown,
+    F(u8),
 }
 
 pub enum Resolution {
@@ -515,6 +517,17 @@ mod tests {
         assert_eq!(cmds.len(), 1, "{keys:?} should resolve exactly once: {cmds:?}");
         cmds.into_iter().next().unwrap()
     }
+
+    #[test]
+    fn function_key_events_are_preserved() {
+    use ratatui::crossterm::event::{KeyCode as Ct, KeyEvent, KeyModifiers};
+
+    for n in 1..=12 {
+        let event = KeyEvent::new(Ct::F(n), KeyModifiers::NONE);
+        let key = Key::from_event(event).expect("function key should be supported");
+        assert_eq!(key.code, KeyCode::F(n));
+    }
+}
 
     #[test]
     fn a_bare_motion_moves() {
