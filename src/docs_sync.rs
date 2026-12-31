@@ -465,6 +465,7 @@ fn key_name(key: Key) -> String {
         KeyCode::Char('\0') => name.push_str("<leader>"),
         KeyCode::Char(' ') => name.push_str("Space"),
         KeyCode::Char(c) => name.push(c),
+        KeyCode::F(n) => name.push_str(&format!("F{n}")),
         code => name.push_str(&format!("{code:?}")),
     }
     name
@@ -536,6 +537,8 @@ fn builtin_bindings() -> BTreeSet<(String, String)> {
         KeyCode::Esc, KeyCode::Left, KeyCode::Down, KeyCode::Up, KeyCode::Right,
         KeyCode::Enter, KeyCode::Backspace, KeyCode::Delete, KeyCode::Tab,
         KeyCode::Home, KeyCode::End, KeyCode::PageUp, KeyCode::PageDown,
+        KeyCode::F(1), KeyCode::F(2), KeyCode::F(3), KeyCode::F(4), KeyCode::F(5), KeyCode::F(6),
+        KeyCode::F(7), KeyCode::F(8), KeyCode::F(9), KeyCode::F(10), KeyCode::F(11), KeyCode::F(12),
     ]).collect();
     let mut out = BTreeSet::new();
     let window_keys = window_keys();
