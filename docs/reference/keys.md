@@ -332,7 +332,9 @@ In Normal and Visual mode.
 The names a binding in `keys.conf` can use, under `[keys.normal]`,
 `[keys.insert]` or `[keys.visual]`. The second column lists other spellings
 of the same name. Default key is where the action already is, if anywhere.
-See [Configuration](../configuration.md#key-bindings) for how bindings merge.
+See [Configuration](../configuration.md#key-bindings) for how bindings merge,
+and [Function keys](../configuration.md#function-keys) for binding `F1` to
+`F12`.
 
 ### Grammar
 
