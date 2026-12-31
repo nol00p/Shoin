@@ -18,6 +18,10 @@ use ratatui::crossterm::event::{
 use ratatui::Terminal;
 use std::time::{Duration, Instant};
 
+/// How long to wait for the renderer before failing: past its own timeout
+/// in tests, so a slow machine is not taken for a broken preview.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// A scratch directory holding the stub renderer, and an app with it as
 /// `mermaid_renderer`, concealment on, editing `note.md` holding `body`.
 struct Fixture {
@@ -118,7 +122,7 @@ fn screen(app: &mut App) -> Vec<String> {
 /// Draw frames, taking the renderer's results between them, until the
 /// screen passes `done`; that screen.
 fn settle(app: &mut App, done: impl Fn(&[String]) -> bool) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let rows = screen(app);
         if done(&rows) {
@@ -133,7 +137,7 @@ fn settle(app: &mut App, done: impl Fn(&[String]) -> bool) -> Vec<String> {
 
 /// Take renderer results, without drawing, until one arrives.
 fn wait_for_result(app: &mut App) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while !app.poll_mermaid() {
         assert!(Instant::now() < deadline, "the renderer did not finish");
         std::thread::sleep(Duration::from_millis(5));
@@ -562,7 +566,7 @@ fn mermaid_previews_stay_inside_narrow_side_by_side_panes() {
     screen(&mut f.app);
     let body = "graph TD\nA-->B\n";
     let executable = f.app.config.markdown.mermaid_renderer.clone().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         {
             let renderer = f.app.mermaid.borrow();

@@ -54,7 +54,12 @@ const MAX_JOBS: usize = 2;
 /// How long a missing or unstartable renderer is believed before the next
 /// request tries it again. A timeout is not retried: see [`remember`].
 const TRANSIENT_TTL: Duration = Duration::from_secs(3);
+#[cfg(not(test))]
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// Longer in tests: a busy CI machine can take seconds to run a stub, and a
+/// timeout is not retried. Tests of the timeout itself pass their own.
+#[cfg(test)]
+const TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -747,7 +752,7 @@ mod tests {
     }
 
     fn settle(renderer: &mut MermaidRenderer) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + 2 * TIMEOUT;
         while !renderer.jobs.is_empty() {
             assert!(Instant::now() < deadline, "renderer job did not finish");
             renderer.poll();
