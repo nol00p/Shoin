@@ -93,7 +93,7 @@ pub struct Key {
 
 impl Key {
     /// Normalize a crossterm key event into a `Key`, or `None` for events we do
-    /// not bind (modifier-only presses, function keys, …). A `Shift`+letter is
+    /// not bind (modifier-only presses, media keys, …). A `Shift`+letter is
     /// folded into the uppercase char, so `shift` is only set for named keys.
     pub fn from_event(ev: ratatui::crossterm::event::KeyEvent) -> Option<Key> {
         use ratatui::crossterm::event::{KeyCode as Ct, KeyModifiers};
@@ -520,14 +520,14 @@ mod tests {
 
     #[test]
     fn function_key_events_are_preserved() {
-    use ratatui::crossterm::event::{KeyCode as Ct, KeyEvent, KeyModifiers};
+        use ratatui::crossterm::event::{KeyCode as Ct, KeyEvent, KeyModifiers};
 
-    for n in 1..=12 {
-        let event = KeyEvent::new(Ct::F(n), KeyModifiers::NONE);
-        let key = Key::from_event(event).expect("function key should be supported");
-        assert_eq!(key.code, KeyCode::F(n));
+        for n in 1..=12 {
+            let event = KeyEvent::new(Ct::F(n), KeyModifiers::NONE);
+            let key = Key::from_event(event).expect("function key should be supported");
+            assert_eq!(key.code, KeyCode::F(n));
+        }
     }
-}
 
     #[test]
     fn a_bare_motion_moves() {

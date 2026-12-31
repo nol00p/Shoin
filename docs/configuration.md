@@ -131,6 +131,9 @@ Working-directory config (steps 3 and 4) cannot enable `mermaid_renderer`.
 - Bindings match exactly, so one that is also the start of a longer binding
   shadows it. Shoin warns about that at load time. To bind a prefix key such
   as `<leader>f` on its own, set the bindings under it to `"none"`.
+- `"<F1>"` to `"<F12>"` name the function keys, with modifiers too:
+  `"<C-F5>"`. None is bound by default. Your terminal or desktop may keep
+  some for itself, often `F10` and `F11`.
 - `[keys.insert]` takes single keys only. `"<S-Tab>"` names `Shift-Tab`.
 - `list_renumber = false` leaves the numbers of a `1.` `2.` `3.` list as you
   wrote them when `>al`, `<al`, `Alt-j` or `Alt-k` moves an item. `list_tab =
