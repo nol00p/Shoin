@@ -10,6 +10,11 @@
   `:x` now saves only when there are changes, as in Neovim, and closes
   what `:wq` closes (#250).
 
+**Configuration**
+
+- `keys.conf` can bind the function keys, `<F1>` to `<F12>`, with
+  modifiers too (`<C-F5>`). None is bound by default (#253).
+
 **Fixes**
 
 - Saving over a file you can't write needs `!`, even when you type its

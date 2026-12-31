@@ -74,6 +74,8 @@ fn named_key(name: &str) -> Result<KeyCode> {
     if let Some(n) = name
         .strip_prefix('F')
         .or_else(|| name.strip_prefix('f'))
+        // `parse` alone would also take `F+1` and `F01`.
+        .filter(|n| !n.starts_with(['+', '0']))
         .and_then(|n| n.parse::<u8>().ok())
         .filter(|n| (1..=12).contains(n))
     {
@@ -122,10 +124,22 @@ mod tests {
         assert_eq!(parse_seq("<CR>", " ").unwrap()[0].code, KeyCode::Enter);
         assert!(parse_seq("<C->", " ").is_err());
         assert!(parse_seq("<Bogus>", " ").is_err());
+    }
 
-        assert!(named_key("F1").is_ok());
-        assert!(named_key("f12").is_ok());
-        assert!(named_key("F0").is_err());
-        assert!(named_key("F13").is_err());
+    #[test]
+    fn parses_function_keys() {
+        for n in 1..=12 {
+            let key = Key { code: KeyCode::F(n), ctrl: false, alt: false, shift: false };
+            assert_eq!(parse_seq(&format!("<F{n}>"), " ").unwrap(), vec![key]);
+            assert_eq!(parse_seq(&format!("<f{n}>"), " ").unwrap(), vec![key]);
+            assert_eq!(parse_seq(&format!("<C-F{n}>"), " ").unwrap(), vec![Key { ctrl: true, ..key }]);
+            assert_eq!(parse_seq(&format!("<M-F{n}>"), " ").unwrap(), vec![Key { alt: true, ..key }]);
+            assert_eq!(parse_seq(&format!("<S-F{n}>"), " ").unwrap(), vec![Key { shift: true, ..key }]);
+        }
+        // A lone `f` is still the letter.
+        assert_eq!(parse_seq("<C-f>", " ").unwrap()[0].code, KeyCode::Char('f'));
+        for bad in ["<F0>", "<F13>", "<F+1>", "<F01>", "<F1x>"] {
+            assert!(parse_seq(bad, " ").is_err(), "{bad}");
+        }
     }
 }
