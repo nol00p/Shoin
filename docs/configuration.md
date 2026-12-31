@@ -102,6 +102,27 @@ everything you don't mention stays. `"none"` removes a shipped binding:
 If you deleted a shipped binding from an older `keys.conf`, it is back now;
 set it to `"none"` instead.
 
+### Function keys
+
+`F1` to `F12` are free for your own shortcuts: Shoin binds none of them.
+Name one as `"<F5>"`, with modifiers if you like: `"<C-F5>"` is `Ctrl-F5`,
+`"<S-F5>"` is `Shift-F5` and `"<M-F5>"` is `Alt-F5`.
+
+```toml
+[keys.normal]
+"<F1>"   = "help"
+"<F2>"   = "file_tree"
+"<F5>"   = "save"
+"<C-F5>" = "toggle_zen"
+
+[keys.insert]
+"<F5>"   = "save"                # each mode has its own bindings
+```
+
+Any [action name](reference/keys.md#action-names) works. If a key does
+nothing, your terminal or desktop may be keeping it for itself, often `F10`
+or `F11`.
+
 ## Where config is found
 
 The first of these that exists wins:
@@ -131,9 +152,6 @@ Working-directory config (steps 3 and 4) cannot enable `mermaid_renderer`.
 - Bindings match exactly, so one that is also the start of a longer binding
   shadows it. Shoin warns about that at load time. To bind a prefix key such
   as `<leader>f` on its own, set the bindings under it to `"none"`.
-- `"<F1>"` to `"<F12>"` name the function keys, with modifiers too:
-  `"<C-F5>"`. None is bound by default. Your terminal or desktop may keep
-  some for itself, often `F10` and `F11`.
 - `[keys.insert]` takes single keys only. `"<S-Tab>"` names `Shift-Tab`.
 - `list_renumber = false` leaves the numbers of a `1.` `2.` `3.` list as you
   wrote them when `>al`, `<al`, `Alt-j` or `Alt-k` moves an item. `list_tab =

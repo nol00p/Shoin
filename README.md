@@ -68,7 +68,8 @@ desk built into a bay by the window, and nothing else in the room.
   a merge view when something else edits a file you're working on.
   → [Files](docs/files.md)
 - **Plain config, hot-reloaded.** A folder of TOML files; save one and the
-  running editor updates. → [Configuration](docs/configuration.md)
+  running editor updates. Bind any action to your own keys, `F1` to `F12`
+  included. → [Configuration](docs/configuration.md)
 
 `.md`, `.txt` and `.tex` only. It is not a code editor, though fenced code
 blocks are highlighted in seventeen languages.
